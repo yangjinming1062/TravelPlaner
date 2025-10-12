@@ -49,7 +49,6 @@ class LLMClient:
         temperature: float = CONFIG.llm_temperature,
         logger=None,
         max_history_size: int = 1000,
-        max_concurrent_calls: int = 3,
         request_config: RequestConfig | None = None,
     )
 ```
@@ -82,7 +81,6 @@ class RequestStatus(Enum):
     EXECUTING = "executing"  # 执行中
     COMPLETED = "completed"  # 已完成
     FAILED = "failed"        # 失败
-    CANCELLED = "cancelled"  # 已取消
     TIMEOUT = "timeout"      # 超时
 ```
 
@@ -158,29 +156,6 @@ class CompressionStatus(Enum):
 - **状态跟踪**: 完整的工具调用状态和性能监控
 - **队列管理**: 工具调用的排队和调度
 - **异步支持**: 同时支持同步和异步工具
-
-#### 工具调用状态
-```python
-class ToolCallStatus(Enum):
-    EXECUTING = "executing"  # 执行中
-    SUCCESS = "success"      # 执行成功
-    ERROR = "error"          # 执行错误
-    CANCELLED = "cancelled"  # 已取消
-```
-
-#### 工具调用信息
-```python
-class ToolCallInfo(BaseModel):
-    call_id: str                    # 调用ID
-    tool_name: str                  # 工具名称
-    arguments: dict[str, Any]       # 调用参数
-    status: ToolCallStatus          # 调用状态
-    start_time: float | None = None # 开始时间
-    end_time: float | None = None   # 结束时间
-    duration_ms: float | None = None # 执行时长(毫秒)
-    error_message: str | None = None # 错误信息
-    result: Any | None = None       # 执行结果
-```
 
 ### 6. MetricsCollector - 指标收集器
 
@@ -266,26 +241,24 @@ print(f"天数: {plan.days}")
 
 ### 3. 工具调用
 
+`LLMClient` 依赖 `ToolManager` 发现和管理工具。为了让模型能够使用工具，你需要先从 `ToolManager` 获取所需的工具，然后通过 `add_tools` 方法将它们明确地绑定到模型。
+
 ```python
-from langchain.tools import Tool
+# 1. 从 ToolManager 获取需要的工具集
+# ToolManager 在 LLMClient 初始化时已经自动注册了所有可用工具
+travel_tools = client.tool_manager.get_toolset("travel_planning")
 
-# 定义工具
-def search_attractions(city: str) -> str:
-    """搜索城市景点信息"""
-    # 实际的景点搜索逻辑
-    return f"{city}的热门景点: 故宫、天安门、长城..."
+# 2. 将获取到的工具绑定到模型
+client.add_tools(travel_tools)
 
-search_tool = Tool(
-    name="search_attractions",
-    description="搜索指定城市的热门景点",
-    func=search_attractions
-)
+# 3. 现在，模型可以使用这些工具了
+# LLMClient 会在需要时自动处理工具调用循环
+response = await client.chat(user_prompt="北京今天的天气怎么样？")
+print(response.content)
 
-# 添加工具
-client.add_tools([search_tool])
-
-# 使用工具进行对话
-response = await client.chat("帮我搜索北京的景点信息")
+# 如果需要，你可以获取所有已注册的工具
+all_tools = client.tool_manager.get_all_tools()
+print(f"已自动注册 {len(all_tools)} 个工具。")
 ```
 
 ### 4. 历史记录管理
@@ -368,24 +341,6 @@ if should_compress:
         )
 ```
 
-### 3. 工具调用管理
-
-```python
-# 获取已注册的工具
-tools = client.get_tools()
-print(f"已注册工具: {[tool.name for tool in tools]}")
-
-# 移除特定工具
-client.remove_tool("search_attractions")
-
-# 清空所有工具
-client.clear_tools()
-
-# 按名称获取工具
-tool = client.get_tool_by_name("search_attractions")
-if tool:
-    print(f"工具描述: {tool.description}")
-```
 
 ## 配置选项
 
@@ -529,22 +484,21 @@ def __init__(
 ```python
 async def chat(
     self,
-    user_prompt: str,                               # 用户输入
-    config: dict = None,                            # 模型配置
-    save_history: bool = True,                      # 是否保存历史
-    stream: bool = False,                           # 是否流式输出
-    response_format: dict | type[BaseModel] | None = None,  # 结构化输出格式
-    **kwargs,                                       # 其他参数
+    user_prompt: str | None = None,
+    tool_results: list[dict] | None = None,
+    config: dict = None,
+    save_history: bool = True,
+    stream: bool = False,
+    auto_handle_tool_calls: bool = True,
+    response_format: dict | type[BaseModel] | None = None,
+    **kwargs,
 ) -> AIMessage | AsyncGenerator | dict | BaseModel
 ```
 
 **工具管理方法**
 ```python
 def add_tools(self, tools: list[BaseTool]) -> None          # 添加工具
-def get_tools(self) -> list[BaseTool]                       # 获取工具列表
-def remove_tool(self, tool_name: str) -> bool               # 移除工具
 def clear_tools(self) -> None                               # 清空工具
-def get_tool_by_name(self, tool_name: str) -> BaseTool | None  # 按名称获取工具
 ```
 
 **历史记录方法**
@@ -638,14 +592,13 @@ def count_tokens(self, messages: list[BaseMessage]) -> int  # 计算Token数量
 
 #### 主要方法
 ```python
-def register_tool(self, tool: BaseTool) -> None             # 注册工具
-def register_tools(self, tools: list[BaseTool]) -> None     # 批量注册工具
-def unregister_tool(self, tool_name: str) -> None           # 注销工具
-async def schedule_tool_call(                               # 调度工具调用
-    self, 
-    tool_name: str, 
-    arguments: dict[str, Any]
-) -> str
+def get_tool(self, tool_name: str) -> BaseTool | None:
+
+def get_all_tools(self) -> list[BaseTool]:
+
+def get_toolset(self, toolset_name: str) -> list[BaseTool]:
+
+async def close_all_tools(self):
 ```
 
 ### MetricsCollector
