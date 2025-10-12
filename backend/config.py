@@ -111,6 +111,16 @@ class Config(BaseModel):
     amap_max_requests_per_second: int = 2  # 每秒最大请求数（避免配额限制）
     # endregion
 
+    # region Web搜索工具配置
+    bing_search_api_key: str | None = None  # Bing Search API密钥
+    bing_search_max_results: int = 5  # 搜索结果最大数量
+    # endregion
+
+    # region LLM工具配置
+    tools_enable_caching: bool = True  # 启用工具结果缓存
+    tools_cache_ttl: int = 300  # 缓存过期时间（秒）
+    # endregion
+
     class Config:
         extra = "ignore"
 

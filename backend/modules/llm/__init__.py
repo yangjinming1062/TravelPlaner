@@ -4,10 +4,11 @@ from collections.abc import AsyncGenerator
 from typing import Any
 
 from config import CONFIG
-from langchain.schema import AIMessage
-from langchain.schema import HumanMessage
-from langchain.schema import SystemMessage
 from langchain.tools import BaseTool
+from langchain_core.messages import AIMessage
+from langchain_core.messages import HumanMessage
+from langchain_core.messages import SystemMessage
+from langchain_core.messages import ToolMessage
 from pydantic import BaseModel
 from utils import *
 
@@ -29,7 +30,6 @@ class LLMClient:
         temperature: float = CONFIG.llm_temperature,
         logger=None,
         max_history_size: int = 1000,
-        max_concurrent_calls: int = 3,
         request_config: RequestConfig | None = None,
     ) -> None:
         """
@@ -39,11 +39,9 @@ class LLMClient:
             system_prompt: 系统提示词
             logger: 日志记录器（可选，默认自动创建）
             max_history_size: 历史消息最大数量
-            max_concurrent_calls: 最大并发调用数（工具管理器使用）
             request_config: RequestManager 统一配置（包含模型、重试、并发等所有配置）
         """
         self.system_prompt = system_prompt
-        self.tools: list[BaseTool] = []
         self.logger = logger or get_logger("llm")
         self.metrics = MetricsCollector(self.logger)
         self.request_config = request_config or RequestConfig()
@@ -51,9 +49,10 @@ class LLMClient:
         self.temperature = temperature
         self.request_manager = RequestManager(self.logger, self.metrics, self.request_config)
         self.history_manager = HistoryManager(self.logger, self.metrics, max_history_size=max_history_size, enable_validation=True, auto_cleanup=True)
-        self.tool_manager = ToolManager(self.logger, self.metrics, max_concurrent_calls=max_concurrent_calls)
+        self.tool_manager = ToolManager(self.logger, self.metrics)
         self.chat_compressor = ChatCompressor(self.logger, self.metrics)
         self.model = create_llm_model(self.model_name, temperature=self.temperature)
+        self._tool_count = 0
         if self.system_prompt:
             system_msg = SystemMessage(content=self.system_prompt)
             self.history_manager.add_message(system_msg, MessageMetadata(timestamp=time.time(), model_name="system"))
@@ -67,104 +66,25 @@ class LLMClient:
         Args:
             tools: 工具列表
         """
-        if not self.tools:
-            self.tools = []
-        # 扩展工具列表而不是替换
-        self.tools.extend(tools)
-        # 添加到工具管理器
-        for tool in tools:
-            self.tool_manager.register_tool(tool)
-        # 重新绑定所有工具到 LLMClient 的模型
-        if self.tools and self.model:
-            self.model = self.model.bind_tools(self.tools)
-            self.logger.debug(f"已为模型绑定 {len(self.tools)} 个工具")
-
-    def get_tools(self) -> list[BaseTool]:
-        """
-        获取已注册的工具列表
-
-        Returns:
-            list[BaseTool]: 工具列表
-        """
-        return self.tools.copy() if self.tools else []
-
-    def remove_tool(self, tool_name: str) -> bool:
-        """
-        移除指定名称的工具
-
-        Args:
-            tool_name: 工具名称
-
-        Returns:
-            bool: 是否成功移除
-        """
-        if not self.tools:
-            return False
-
-        for i, tool in enumerate(self.tools):
-            if tool.name == tool_name:
-                # 重新绑定剩余工具到 LLMClient 的模型
-                if self.tools and self.model:
-                    self.model = self.model.bind_tools(self.tools)
-                elif self.model:
-                    # 如果没有工具了，重新创建原始模型
-                    self.model = create_llm_model(self.model_name, temperature=self.temperature)
-                self.logger.debug(f"移除工具: {tool_name}")
-                return True
-
-        self.logger.warning(f"未找到工具: {tool_name}")
-        return False
+        self.model = self.model.bind_tools(tools)
+        self._tool_count = len(tools)
+        self.logger.debug(f"已为模型绑定 {len(tools)} 个工具")
 
     def clear_tools(self) -> None:
         """清空所有工具"""
-        tool_count = len(self.tools) if self.tools else 0
-        self.tools = []
-        # 重新创建原始模型（无工具绑定）
-        if self.model:
-            self.model = create_llm_model(self.model_name, temperature=self.temperature)
-        self.logger.debug(f"清空了 {tool_count} 个工具")
-
-    def get_tool_by_name(self, tool_name: str) -> BaseTool | None:
-        """
-        按名称获取工具
-
-        Args:
-            tool_name: 工具名称
-
-        Returns:
-            BaseTool | None: 找到的工具，如果不存在则返回None
-        """
-        if not self.tools:
-            return None
-
-        for tool in self.tools:
-            if tool.name == tool_name:
-                return tool
-        return None
+        self.model = create_llm_model(self.model_name, temperature=self.temperature)
+        self.logger.debug(f"已清空所有工具并重置了模型。")
 
     # endregion
 
     # region 历史记录
 
     def get_history(self, mode: HistoryMode = HistoryMode.CURATED, limit: int | None = None, include_metadata: bool = False):
-        """获取对话历史记录
-
-        Args:
-            mode: 历史记录模式 (CURATED/COMPREHENSIVE)
-            limit: 限制返回条目数量
-            include_metadata: 是否包含元数据
-
-        Returns:
-            历史记录列表
-        """
+        """获取对话历史记录"""
         return self.history_manager.get_history(mode=mode, limit=limit, include_metadata=include_metadata)
 
     def clear_history(self, keep_system_messages: bool = True):
-        """清空历史记录
-
-        Args:
-            keep_system_messages: 是否保留系统消息
-        """
+        """清空历史记录"""
         self.history_manager.clear_history(keep_system_messages)
         self.logger.debug("历史记录已清空")
 
@@ -172,230 +92,203 @@ class LLMClient:
 
     # region 核心交互
 
-    async def create_messages(self, user_prompt: str, use_history: bool = True):
-        """
-        创建消息列表（集成智能压缩）
+    async def _try_compress_messages(self, messages: list) -> list | None:
+        """尝试压缩消息，成功返回压缩后的消息，失败返回None"""
+        try:
+            self.logger.info("触发聊天压缩：Token数量超过阈值")
+            compression_result = await self.chat_compressor.compress_messages(messages, self.model_name)
+            self.metrics.increment_metric("chat_compression", "total_compressions")
 
-        Args:
-            user_prompt: 用户提示
-            use_history: 是否使用历史记录
+            if compression_result.status == CompressionStatus.COMPRESSED:
+                self.metrics.increment_metric("chat_compression", "successful_compressions")
+                self.metrics.update_metric(
+                    "chat_compression",
+                    "total_tokens_saved",
+                    compression_result.original_token_count - compression_result.compressed_token_count,
+                )
+                self.logger.debug(f"聊天压缩成功: {compression_result.original_message_count}条→{compression_result.compressed_message_count}条消息")
+                # 🔥 更新历史记录，避免重复压缩
+                self.history_manager.replace_with_compressed_messages(compression_result.compressed_messages)
+                return compression_result.compressed_messages
+            else:
+                self.metrics.increment_metric("chat_compression", "failed_compressions")
+                self.logger.warning(f"聊天压缩失败: {compression_result.error_message}")
+                return None
+        except Exception as e:
+            self.metrics.increment_metric("chat_compression", "failed_compressions")
+            self.logger.error(f"聊天压缩异常: {e}")
+            return None
 
-        Returns:
-            包含历史记录和当前用户提示的消息列表
-        """
+    async def _create_messages(self, user_prompt: str | None = None, use_history: bool = True):
+        """创建消息列表（集成智能压缩）"""
         messages = []
 
-        if use_history and self.history_manager:
-            # 获取更多历史记录用于压缩分析
+        if use_history:
             if context_messages := self.history_manager.get_history(mode=HistoryMode.CURATED, include_metadata=False):
-                # 🔥 检查是否需要压缩
-                should_compress = self.chat_compressor.should_compress(context_messages)
-                if should_compress:
-                    self.logger.info("触发聊天压缩：Token数量超过阈值")
-                    try:
-                        # 执行压缩
-                        compression_result = await self.chat_compressor.compress_messages(context_messages, self.model_name)
-                        # 更新指标
-                        self.metrics.increment_metric("chat_compression", "total_compressions")
-                        if compression_result.status == CompressionStatus.COMPRESSED:
-                            # 压缩成功，使用压缩后的消息
-                            messages.extend(compression_result.compressed_messages)
-                            # 🔥 更新历史记录，避免重复压缩
-                            self.history_manager.replace_with_compressed_messages(compression_result.compressed_messages)
-                            self.metrics.increment_metric("chat_compression", "successful_compressions")
-                            self.metrics.update_metric(
-                                "chat_compression",
-                                "total_tokens_saved",
-                                compression_result.original_token_count - compression_result.compressed_token_count,
-                            )
-                            self.logger.debug(
-                                f"聊天压缩成功: {compression_result.original_message_count}条→{compression_result.compressed_message_count}条消息"
-                            )
-                        else:
-                            # 压缩失败，使用原始消息的截断版本
-                            messages.extend(context_messages[-20:])  # 保留最后20条
-                            self.metrics.increment_metric("chat_compression", "failed_compressions")
-                            self.logger.warning(f"聊天压缩失败: {compression_result.error_message}")
-                    except Exception as e:
-                        # 压缩过程出错，使用原始消息
+                if self.chat_compressor.should_compress(context_messages):
+                    compressed_messages = await self._try_compress_messages(context_messages)
+                    if compressed_messages is not None:
+                        messages.extend(compressed_messages)
+                    else:
+                        # 压缩失败或未压缩，使用原始消息的截断版本
                         messages.extend(context_messages[-20:])
-                        self.metrics.increment_metric("chat_compression", "failed_compressions")
-                        self.logger.error(f"聊天压缩异常: {e}")
                 else:
-                    # 不需要压缩，使用原始消息（限制数量）
-                    messages.extend(context_messages[-20:])
+                    # 不需要压缩，使用原始消息
+                    messages.extend(context_messages)
         else:
             # 传统方式：只添加系统提示
             if self.system_prompt:
                 messages.append(SystemMessage(content=self.system_prompt))
 
-        # 添加当前用户消息
-        user_message = HumanMessage(content=user_prompt)
-        messages.append(user_message)
+        # 只有在提供了 user_prompt 时才添加 HumanMessage
+        if user_prompt:
+            user_message = HumanMessage(content=user_prompt)
+            messages.append(user_message)
 
         return messages
 
+    def _create_response_message(self, response: Any, response_format: Any) -> AIMessage:
+        """根据模型响应创建用于历史记录的AIMessage"""
+        if response_format and not isinstance(response, AIMessage):
+            if hasattr(response, "model_dump"):
+                content_str = json.dumps(response.model_dump(), ensure_ascii=False, indent=2)
+            elif isinstance(response, dict):
+                content_str = json.dumps(response, ensure_ascii=False, indent=2)
+            else:
+                content_str = str(response)
+            return AIMessage(content=f"[结构化输出]\n{content_str}")
+
+        return response if isinstance(response, AIMessage) else AIMessage(content=str(response))
+
+    def _save_ai_response(self, response: Any, response_format: Any, processing_time: float):
+        """Saves the AI's response message and metadata to the history."""
+        response_message = self._create_response_message(response, response_format)
+        metadata = MessageMetadata(timestamp=time.time(), model_name=self.model_name, processing_time=processing_time)
+
+        if response_format and not isinstance(response, AIMessage):
+            metadata.additional_data = {
+                "structured_output": True,
+                "original_format": str(type(response).__name__),
+            }
+        elif hasattr(response, "tool_calls") and response.tool_calls:
+            metadata.additional_data = {"has_tool_calls": True}
+
+        self.history_manager.add_message(response_message, metadata)
+
     async def chat(
         self,
-        user_prompt: str,
+        user_prompt: str | None = None,
+        tool_results: list[dict] | None = None,
         config: dict = None,
         save_history: bool = True,
         stream: bool = False,
+        auto_handle_tool_calls: bool = True,
         response_format: dict | type[BaseModel] | None = None,
         **kwargs,
     ) -> AIMessage | AsyncGenerator | dict | BaseModel:
         """
-        统一的聊天方法 - 支持所有类型的请求
-
-        Args:
-            user_prompt: 用户输入
-            config: 模型配置
-            save_history: 是否保存到历史记录
-            stream: 是否使用流式处理
-            response_format: 可选的结构化输出格式
-            **kwargs: 其他配置参数
-
-        Returns:
-            根据参数返回不同类型：
-            - 标准模式: AIMessage
-            - 流式模式: AsyncGenerator
-            - 结构化模式: dict 或 BaseModel
+        统一的聊天方法 - 支持自动工具调用循环。
         """
-        # 输入验证
-        if not user_prompt or not user_prompt.strip():
-            raise ValueError("用户输入不能为空")
+        # 验证 user_prompt 和 tool_results 的互斥性
+        if not ((user_prompt is not None) ^ (tool_results is not None)):
+            raise ValueError("必须提供 user_prompt 或 tool_results 中的一个，且只能提供一个")
+
+        if stream and save_history:
+            self.logger.warning(
+                "流式调用中 save_history=True 时，AI的最终响应不会被自动保存。请在消费完流后，手动将完整的 AIMessage 添加到 history_manager 中。"
+            )
 
         start_time = time.time()
-        messages = await self.create_messages(user_prompt)
+        # create_messages 已经处理了system_prompt和历史记录
+        messages = await self._create_messages(user_prompt)
         self.metrics.increment_metric("global_metrics", "total_chat_requests")
 
-        # 添加用户消息到历史记录
-        if save_history:
+        # 将当前用户消息添加到历史记录
+        if save_history and user_prompt:
             user_message = HumanMessage(content=user_prompt)
             self.history_manager.add_message(user_message, MessageMetadata(timestamp=start_time))
 
+        # 如果手动传入工具结果，将其添加到消息列表和历史记录中
+        if tool_results:
+            for res in tool_results:
+                tool_message = ToolMessage(content=res.get("content", ""), tool_call_id=res["id"])
+                messages.append(tool_message)
+                if save_history:
+                    self.history_manager.add_message(tool_message, MessageMetadata(timestamp=time.time(), model_name="tool_executor"))
+
         try:
-            self.logger.debug(f"开始执行聊天请求: stream={stream}, response_format={response_format is not None}")
-            self.logger.debug(f"消息数量: {len(messages)}, 模型: {self.model_name}")
-            # 通过 RequestManager 统一的 request 方法调用模型
-            if stream:
-                # 流式请求
-                async def stream_model_call():
-                    """流式模型调用函数"""
-                    self.logger.debug("执行流式模型调用")
-                    try:
-                        if response_format:
-                            # 流式 + 结构化输出（需要特殊处理）
-                            structured_model = self.model.with_structured_output(response_format)
-                            result = structured_model.astream(messages, config or {})
-                            self.logger.debug("流式结构化输出模型调用完成")
-                            return result
-                        else:
-                            result = self.model.astream(messages, config or {})
-                            self.logger.debug("流式普通模型调用完成")
-                            return result
-                    except Exception as e:
-                        self.logger.exception(f"流式模型调用内部异常: {e}")
-                        raise
+            # 确定是否可以自动处理工具调用
+            can_auto_handle_tools = auto_handle_tool_calls and not stream and not response_format and not tool_results
 
+            while True:
+                self.logger.debug(f"开始执行聊天请求: stream={stream}, response_format={response_format is not None}")
+                self.logger.debug(f"消息数量: {len(messages)}, 模型: {self.model_name}")
+                # 确定模型调用方式
+                model_to_call = self.model.with_structured_output(response_format) if response_format else self.model
+                call_start_time = time.time()
+                # 根据是否流式，选择不同的调用方法和元数据
+                request_method = model_to_call.astream if stream else model_to_call.invoke
+                metadata_type = "stream" if stream else "standard"
                 response = await self.request_manager.request(
-                    stream_model_call,
+                    lambda: request_method(messages, config or {}),
                     priority=kwargs.get("priority", RequestPriority.NORMAL),
-                    timeout=kwargs.get("timeout", 30.0),
-                    metadata={"type": "stream", "user_prompt": user_prompt},
-                )
-            else:
-                # 标准请求
-                async def standard_model_call():
-                    """标准模型调用函数"""
-                    self.logger.debug("执行标准模型调用")
-                    try:
-                        if response_format:
-                            # 结构化输出
-                            self.logger.debug(f"使用结构化输出格式: {response_format}")
-                            structured_model = self.model.with_structured_output(response_format)
-                            result = structured_model.invoke(messages, config or {})
-                            self.logger.debug(f"标准结构化输出模型调用完成, 响应类型: {type(result)}")
-                            return result
-                        else:
-                            result = self.model.invoke(messages, config or {})
-                            self.logger.debug(f"标准普通模型调用完成, 响应类型: {type(result)}")
-                            return result
-                    except Exception as e:
-                        self.logger.exception(f"标准模型调用内部异常: {e}")
-                        raise
-
-                self.logger.debug("通过RequestManager提交标准请求")
-                response = await self.request_manager.request(
-                    standard_model_call,
-                    priority=kwargs.get("priority", RequestPriority.NORMAL),
-                    timeout=kwargs.get("timeout", 30.0),
-                    metadata={"type": "standard", "user_prompt": user_prompt},
+                    timeout=kwargs.get("timeout", 60.0),
+                    metadata={"type": metadata_type, "user_prompt": user_prompt},
                 )
 
-            self.logger.debug(f"RequestManager返回响应: {type(response)}")
+                # 流式调用直接返回，不进入工具循环
+                if stream:
+                    break
 
-            # 处理成功响应
-            processing_time = time.time() - start_time
-            # 更新成功指标
-            self.metrics.increment_metric("global_metrics", "total_successful_chats")
-            current_avg = self.metrics.global_metrics.get("average_response_time", 0.0)
-            total_successful = self.metrics.global_metrics.get("total_successful_chats", 1)
-            if total_successful > 0:
-                new_avg = (current_avg * (total_successful - 1) + processing_time) / total_successful
-                self.metrics.update_metric("global_metrics", "average_response_time", new_avg)
+                if response is None:
+                    raise ValueError("模型返回了None响应，可能是API调用失败")
 
-            # 确保响应不为None
-            if response is None:
-                raise ValueError("模型返回了None响应，可能是API调用失败")
+                # 将模型响应保存到历史记录
+                if save_history:
+                    self._save_ai_response(response, response_format, time.time() - call_start_time)
 
-            # 保存响应到历史记录（非流式）
-            if save_history and not stream:
-                response_metadata = MessageMetadata(timestamp=time.time(), model_name=self.model_name, processing_time=processing_time)
+                # 检查并处理工具调用
+                has_tool_calls = isinstance(response, AIMessage) and response.tool_calls
+                if can_auto_handle_tools and has_tool_calls:
+                    self.logger.info(f"检测到并自动处理工具调用: {len(response.tool_calls)}个")
+                    messages.append(response)  # 将模型的工具调用请求添加到下一轮输入
 
-                # 处理结构化输出 - 转换为AIMessage以便历史记录处理
-                if response_format and not hasattr(response, "content"):
-                    # 结构化输出：将其转换为AIMessage
-                    if hasattr(response, "model_dump"):
-                        # Pydantic模型
-                        content_str = json.dumps(response.model_dump(), ensure_ascii=False, indent=2)
-                    elif isinstance(response, dict):
-                        # 字典格式
-                        content_str = json.dumps(response, ensure_ascii=False, indent=2)
-                    else:
-                        # 其他类型
-                        content_str = str(response)
+                    tool_call_results = await self.tool_manager.execute_tool_calls(response.tool_calls)
 
-                    ai_message = AIMessage(content=f"[结构化输出]\n{content_str}")
-                    response_metadata.additional_data["structured_output"] = True
-                    response_metadata.additional_data["original_format"] = str(type(response).__name__)
-                    self.history_manager.add_message(ai_message, response_metadata)
-                    self.logger.debug(f"保存结构化输出到历史记录: {type(response).__name__}")
+                    for res in tool_call_results:
+                        tool_message = ToolMessage(content=str(res.get("result", "")), tool_call_id=res["id"])
+                        messages.append(tool_message)
+                        if save_history:
+                            self.history_manager.add_message(tool_message, MessageMetadata(timestamp=time.time(), model_name="tool_executor"))
+                    # 继续循环，将工具结果反馈给模型
+                    continue
                 else:
-                    # 普通响应
-                    # 检查是否为工具调用响应
-                    if hasattr(response, "tool_calls") and response.tool_calls:
-                        self.logger.debug(f"检测到工具调用: {response.tool_calls}")
-                        response_metadata.additional_data["has_tool_calls"] = True
-                    self.history_manager.add_message(response, response_metadata)
+                    # 如果没有工具调用或不自动处理，则退出循环
+                    break
+
+            # 处理最终响应
+            processing_time = time.time() - start_time
+            self.metrics.increment_metric("global_metrics", "total_successful_chats")
+            # 更新平均响应时间
+            total = self.metrics.global_metrics.get("total_successful_chats", 1)
+            current_avg = self.metrics.global_metrics.get("average_response_time", 0.0)
+            new_avg = (current_avg * (total - 1) + processing_time) / total
+            self.metrics.update_metric("global_metrics", "average_response_time", new_avg)
 
             self.logger.debug(f"聊天请求完成，处理时间: {processing_time:.2f}秒")
             return response
+
         except Exception as e:
             self.logger.exception(f"聊天请求失败: {e}")
-            self.logger.debug(f"异常详情 - 类型: {type(e)}, 消息: {str(e)}")
-            # 更新失败指标
             self.metrics.increment_metric("global_metrics", "total_failed_chats")
-            # 记录错误到历史
             if save_history:
                 error_metadata = MessageMetadata(
                     timestamp=time.time(),
                     error_info={"error": str(e), "error_type": str(type(e))},
                     validation_status="invalid",
                 )
-                error_response = AIMessage(content="[ERROR: Request failed]")
-                self.history_manager.add_message(error_response, error_metadata)
-            # 重新抛出异常
+                error_message = AIMessage(content=f"[ERROR: {e}]")
+                self.history_manager.add_message(error_message, error_metadata)
             raise
 
     # endregion
@@ -404,7 +297,7 @@ class LLMClient:
         """获取系统整体状态信息"""
         return {
             "current_model": self.model_name,
-            "tools_count": len(self.tools) if self.tools else 0,
+            "tools_count": self._tool_count,
             "system_prompt_length": len(self.system_prompt) if self.system_prompt else 0,
             "metrics": self.metrics.get_all_metrics(),
             "summary": self.metrics.get_summary(),

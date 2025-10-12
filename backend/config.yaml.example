@@ -122,4 +122,25 @@ amap_retry_delay: 1                   # Description: Initial delay in seconds be
 amap_base_url: "https://restapi.amap.com" # Description: Base URL for Amap API endpoints.
                                       # How to configure: Only change if using a proxy or alternative endpoint.
 amap_max_requests_per_second: 2       # Description: Maximum requests per second to avoid quota limits.
-                                      # How to configure: Set based on your API quota limits. Lower values are safer.
+                                     # How to configure: Set based on your API quota limits. Lower values are safer.
+
+# ===================================================================
+# [Web Search Tool Configuration]
+# ===================================================================
+bing_search_api_key: ""               # Description: The API key for Bing Search API (used for web search tool).
+                                      # How to configure: 
+                                      # 1. Visit https://portal.azure.com
+                                      # 2. Create a "Bing Search v7" resource (or use existing one)
+                                      # 3. Go to "Keys and Endpoint" section
+                                      # 4. Copy one of the API keys
+                                      # For security, it's best to set this as an environment variable (`BING_SEARCH_API_KEY`).
+bing_search_max_results: 5            # Description: Maximum number of search results to return.
+                                      # How to configure: Range 1-10. Lower values are faster and cheaper.
+
+# ===================================================================
+# [LLM Tools Configuration]
+# ===================================================================
+tools_enable_caching: true            # Description: Enable caching for tool results to reduce API calls.
+                                      # How to configure: Recommended to keep `true` for better performance.
+tools_cache_ttl: 300                  # Description: Time-to-live for cached tool results in seconds.
+                                      # How to configure: 300 seconds (5 minutes) is suitable for most real-time data.

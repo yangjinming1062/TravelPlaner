@@ -1,161 +1,166 @@
 import asyncio
+import atexit
 import time
-import uuid
 from typing import Any
 
 from langchain.tools import BaseTool
-from pydantic import BaseModel
 
-from ..enums import ToolCallStatus
-
-
-class ToolCallInfo(BaseModel):
-    """工具调用信息"""
-
-    call_id: str
-    tool_name: str
-    arguments: dict[str, Any]
-    status: ToolCallStatus
-    start_time: float | None = None
-    end_time: float | None = None
-    duration_ms: float | None = None
-    error_message: str | None = None
-    result: Any | None = None
+from ..tools.map import *
+from ..tools.web import *
 
 
 class ToolManager:
     """
     工具调用管理器
-
-    实现完整的工具调用生命周期管理：
-    - 工具调用状态跟踪
-    - 自动函数响应处理
-    - 完整工具调用流程管理
+    - 自动注册和发现工具
+    - 提供按类别、标签获取工具的方法
+    - 并发执行工具调用并返回结果
+    - 自动清理和关闭工具资源
     """
 
-    def __init__(self, logger, metrics, max_concurrent_calls: int = 3):
-        """
-        初始化工具管理器
+    _cleanup_registered = False
 
-        Args:
-            max_concurrent_calls: 最大并发工具调用数
-            metrics: MetricsCollector实例，用于统计记录
-        """
+    def __init__(self, logger, metrics):
         self.logger = logger
         self.metrics = metrics
-        self.tools: dict[str, BaseTool] = {}
-        self.active_calls: dict[str, ToolCallInfo] = {}
-        self.call_queue: list[ToolCallInfo] = []
-        self.max_concurrent_calls = max_concurrent_calls
+        self._tools: dict[str, BaseTool] = {}
+        self._metadata: dict[str, dict[str, Any]] = {}
+        self._toolsets: dict[str, list[str]] = {}
 
-    def register_tool(self, tool: BaseTool) -> None:
-        """注册工具"""
-        self.tools[tool.name] = tool
-        self.logger.debug(f"注册工具: {tool.name}")
+        self._register_all_tools()
+        self._define_toolsets()
 
-    def register_tools(self, tools: list[BaseTool]) -> None:
-        """批量注册工具"""
-        for tool in tools:
-            self.register_tool(tool)
+        if not ToolManager._cleanup_registered:
+            self._register_cleanup()
+            ToolManager._cleanup_registered = True
 
-    def unregister_tool(self, tool_name: str) -> None:
-        """注销工具"""
-        if tool_name in self.tools:
-            del self.tools[tool_name]
-            self.logger.debug(f"注销工具: {tool_name}")
-
-    async def schedule_tool_call(self, tool_name: str, arguments: dict[str, Any]) -> str:
+    async def execute_tool_calls(self, tool_calls: list[dict]) -> list[dict]:
         """
-        调度工具调用
-
-        Args:
-            tool_name: 工具名称
-            arguments: 工具参数
-
-        Returns:
-            str: 调用ID
+        并发执行来自LLM的多个工具调用请求
         """
-        if tool_name not in self.tools:
-            raise ValueError(f"工具 '{tool_name}' 未注册")
-        call_id = str(uuid.uuid4())
-        # 创建工具调用信息
-        call_info = ToolCallInfo(
-            call_id=call_id,
-            tool_name=tool_name,
-            arguments=arguments,
-            status=ToolCallStatus.EXECUTING,
+
+        async def run_one_tool(tool_call: dict):
+            tool_name = tool_call["name"]
+            tool_call_id = tool_call["id"]
+            arguments = tool_call["args"]
+
+            tool = self._tools.get(tool_name)
+            start_time = time.time()
+
+            if not tool:
+                error_msg = f"工具 '{tool_name}' 未找到或未注册。"
+                self.logger.error(f"工具调用失败 (ID: {tool_call_id}): {error_msg}")
+                self.metrics.increment_metric("tool_management", "failed_calls")
+                return {"id": tool_call_id, "result": error_msg}
+
+            try:
+                self.logger.debug(f"开始调用工具 '{tool_name}' (ID: {tool_call_id}) with args: {arguments}")
+                self.metrics.increment_metric("tool_management", "total_calls")
+                # 使用 ainvoke，让 LangChain 处理参数绑定和校验
+                result = await tool.ainvoke(arguments)
+                duration_ms = (time.time() - start_time) * 1000
+                self.logger.debug(f"工具 '{tool_name}' (ID: {tool_call_id}) 执行成功, 耗时: {duration_ms:.2f}ms")
+                self.metrics.increment_metric("tool_management", "successful_calls")
+                # 更新平均执行时间
+                total_successful = self.metrics.tool_management.get("successful_calls", 1)
+                current_avg = self.metrics.tool_management.get("average_execution_time", 0.0)
+                new_avg = (current_avg * (total_successful - 1) + duration_ms) / total_successful
+                self.metrics.update_metric("tool_management", "average_execution_time", new_avg)
+                return {"id": tool_call_id, "result": result}
+            except Exception as e:
+                duration_ms = (time.time() - start_time) * 1000
+                self.logger.error(f"工具 '{tool_name}' (ID: {tool_call_id}) 调用异常: {e}", exc_info=True)
+                self.metrics.increment_metric("tool_management", "failed_calls")
+                return {"id": tool_call_id, "result": f"执行工具时发生错误: {e}"}
+
+        tasks = [run_one_tool(tc) for tc in tool_calls]
+        results = await asyncio.gather(*tasks)
+        return results
+
+    def register_tool(self, tool: BaseTool, category: str = "general", tags: list[str] | None = None, description: str | None = None) -> None:
+        tool_name = tool.name
+        self._tools[tool_name] = tool
+        self._metadata[tool_name] = {
+            "category": category,
+            "tags": tags or [],
+            "description": description or tool.description,
+        }
+
+    def get_tool(self, tool_name: str) -> BaseTool | None:
+        return self._tools.get(tool_name)
+
+    def get_all_tools(self) -> list[BaseTool]:
+        return list(self._tools.values())
+
+    def clear_all_tools(self) -> None:
+        self._tools.clear()
+        self._metadata.clear()
+
+    def get_toolset(self, toolset_name: str) -> list[BaseTool]:
+        tool_names = self._toolsets.get(toolset_name, [])
+        return [self._tools[name] for name in tool_names if name in self._tools]
+
+    def _register_all_tools(self) -> None:
+        self._register_web_tools()
+        self._register_map_tools()
+
+    def _register_web_tools(self) -> None:
+        web_search = WebSearchTool()
+        self.register_tool(
+            tool=web_search,
+            category="web",
+            tags=["search", "internet", "realtime"],
         )
-        # 验证参数
-        try:
-            tool = self.tools[tool_name]
-            # 这里可以添加参数验证逻辑
-            self.logger.debug(f"工具调用开始: {call_id}")
-        except Exception as e:
-            call_info.status = ToolCallStatus.ERROR
-            call_info.error_message = f"参数验证失败: {e}"
-            self.logger.error(f"工具调用验证失败 {call_id}: {e}")
-            # 记录验证失败的工具调用
-            self.metrics.increment_metric("tool_management", "failed_calls")
-            self.metrics.increment_metric("tool_management", "total_calls")
-            return call_id
-        # 添加到队列或直接执行
-        if len(self.active_calls) >= self.max_concurrent_calls:
-            self.call_queue.append(call_info)
-            self.logger.debug(f"工具调用加入队列: {call_id}")
-        else:
-            self.active_calls[call_id] = call_info
-            asyncio.create_task(self._execute_tool_call(call_id))
-        return call_id
 
-    async def _execute_tool_call(self, call_id: str) -> None:
-        """执行工具调用"""
-        if call_id not in self.active_calls:
-            return
-        call_info = self.active_calls[call_id]
-        tool = self.tools[call_info.tool_name]
-        try:
-            call_info.start_time = time.time()
-            self.logger.debug(f"开始执行工具调用: {call_id} ({call_info.tool_name})")
-            # 执行工具
-            if hasattr(tool, "arun"):
-                # 异步工具
-                result = await tool.arun(**call_info.arguments)
-            else:
-                # 同步工具
-                result = tool.run(**call_info.arguments)
+    def _register_map_tools(self) -> None:
+        tools_to_register = [
+            (AddressGeocodingTool(), "map", ["geocoding", "location", "address"]),
+            (ReverseGeocodingTool(), "map", ["geocoding", "location", "address"]),
+            (DrivingRouteTool(), "map", ["routing", "navigation", "path", "driving"]),
+            (WalkingRouteTool(), "map", ["routing", "navigation", "path", "walking"]),
+            (TransitRouteTool(), "map", ["routing", "navigation", "path", "transit"]),
+            (BicyclingRouteTool(), "map", ["routing", "navigation", "path", "bicycling"]),
+            (TextSearchTool(), "map", ["search", "poi", "location"]),
+            (NearbySearchTool(), "map", ["search", "poi", "location", "nearby"]),
+            (LiveWeatherTool(), "map", ["weather", "forecast", "live"]),
+            (ForecastWeatherTool(), "map", ["weather", "forecast"]),
+        ]
+        for tool, category, tags in tools_to_register:
+            self.register_tool(tool=tool, category=category, tags=tags)
 
-            call_info.result = result
-            call_info.status = ToolCallStatus.SUCCESS
-            call_info.end_time = time.time()
-            call_info.duration_ms = (call_info.end_time - call_info.start_time) * 1000
-            # 记录成功的工具调用
-            self.metrics.increment_metric("tool_management", "successful_calls")
-            # 更新平均执行时间
-            current_avg = self.metrics.tool_management.get("average_execution_time", 0.0)
-            total_successful = self.metrics.tool_management.get("successful_calls", 1)
-            new_avg = (current_avg * (total_successful - 1) + call_info.duration_ms) / total_successful
-            self.metrics.update_metric("tool_management", "average_execution_time", new_avg)
-            self.logger.debug(f"工具调用执行成功: {call_id}, 耗时: {call_info.duration_ms:.2f}ms")
-        except Exception as e:
-            call_info.status = ToolCallStatus.ERROR
-            call_info.error_message = str(e)
-            call_info.end_time = time.time()
-            if call_info.start_time:
-                call_info.duration_ms = (call_info.end_time - call_info.start_time) * 1000
-            # 记录失败的工具调用
-            self.metrics.increment_metric("tool_management", "failed_calls")
-            self.logger.error(f"工具调用执行失败: {call_id} - {e}")
-        finally:
-            # 记录总调用数
-            self.metrics.increment_metric("tool_management", "total_calls")
-            del self.active_calls[call_id]
-            # 处理队列中的下一个调用
-            await self._process_next_in_queue()
+    def _define_toolsets(self) -> None:
+        self._toolsets["travel_planning"] = [
+            "map_address_geocoding",
+            "map_reverse_geocoding",
+            "map_text_search",
+            "map_nearby_search",
+            "map_driving_route",
+            "map_walking_route",
+            "map_transit_route",
+            "map_bicycling_route",
+            "map_live_weather",
+            "map_forecast_weather",
+        ]
+        self._toolsets["web_search"] = ["web_search"]
+        self._toolsets["map_services"] = self._toolsets["travel_planning"]
+        self._toolsets["all"] = list(self._tools.keys())
 
-    async def _process_next_in_queue(self) -> None:
-        """处理队列中的下一个调用"""
-        if not self.call_queue or len(self.active_calls) >= self.max_concurrent_calls:
-            return
-        next_call = self.call_queue.pop(0)
-        self.active_calls[next_call.call_id] = next_call
-        asyncio.create_task(self._execute_tool_call(next_call.call_id))
+    def _register_cleanup(self):
+        def _cleanup_sync():
+            self.logger.info("程序退出，自动关闭所有工具...")
+            try:
+                asyncio.run(self.close_all_tools())
+                self.logger.info("所有工具已成功关闭。")
+            except Exception as e:
+                self.logger.error(f"工具自动清理过程中发生错误: {e}", exc_info=True)
+
+        atexit.register(_cleanup_sync)
+
+    async def close_all_tools(self):
+        self.logger.info(f"正在关闭 {len(self._tools)} 个工具...")
+        for tool_name, tool in self._tools.items():
+            if hasattr(tool, "close") and asyncio.iscoroutinefunction(tool.close):
+                try:
+                    await tool.close()
+                except Exception as e:
+                    self.logger.warning(f"关闭工具 '{tool_name}' 时发生错误: {e}", exc_info=True)

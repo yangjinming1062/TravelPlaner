@@ -16,15 +16,6 @@ class OutputFormat(Enum):
     LIST = "list"
 
 
-class ToolCallStatus(Enum):
-    """工具调用状态枚举"""
-
-    EXECUTING = "executing"  # 执行中
-    SUCCESS = "success"  # 执行成功
-    ERROR = "error"  # 执行错误
-    CANCELLED = "cancelled"  # 已取消
-
-
 class CompressionStatus(Enum):
     """压缩状态枚举"""
 
