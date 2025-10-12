@@ -51,7 +51,7 @@ class WebSearchTool(CustomToolBase):
 
     def __init__(self):
         """初始化Web搜索工具"""
-        super().__init__(logger_name="web_search")
+        super().__init__()
         # 从配置加载API密钥
         if not self.api_key:
             self.api_key = getattr(CONFIG, "bing_search_api_key", None)

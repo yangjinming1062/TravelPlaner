@@ -11,7 +11,7 @@ class MapBaseTool(CustomToolBase):
     _sdk: Any = None
 
     def __init__(self):
-        super().__init__(logger_name="map")
+        super().__init__()
         self._sdk = None
 
     async def _get_sdk(self) -> AMapSDK:
