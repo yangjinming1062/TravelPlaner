@@ -112,8 +112,8 @@ class Config(BaseModel):
     # endregion
 
     # region Web搜索工具配置
-    bing_search_api_key: str | None = None  # Bing Search API密钥
-    bing_search_max_results: int = 5  # 搜索结果最大数量
+    serper_api_key: str | None = None  # Google Serper API密钥
+    serper_search_max_results: int = 10  # 搜索结果最大数量
     # endregion
 
     # region LLM工具配置

@@ -105,9 +105,20 @@ if __name__ == "__main__":
 
 ### Web 搜索工具
 
-#### WebSearchTool (`web_search`)
-- **功能**: 使用 Bing Search API 搜索互联网信息。
-- **参数**: `query: str`, `max_results: int`
+所有Web搜索工具使用Google Serper API，需要在`config.yaml`中配置`serper_api_key`。
+
+#### 创建方法
+- **create_web_search_tool()**: 创建通用Web搜索工具（工具名：`web_search`）
+- **create_places_search_tool()**: 创建地点搜索工具（工具名：`places_search`）
+#### 特点
+- **Web搜索**: 通用互联网信息搜索
+- **Places搜索**: 搜索餐厅、酒店、景点，返回地址、评分、价格等详细信息
+
+#### 配置
+```yaml
+serper_api_key: "你的API密钥"  # 在 https://serper.dev 获取
+serper_search_max_results: 10   # 可选，默认10
+```
 
 ### 地图工具 (map)
 

@@ -105,11 +105,20 @@ class ToolManager:
         self._register_map_tools()
 
     def _register_web_tools(self) -> None:
-        web_search = WebSearchTool()
+        # 注册Web搜索工具
+        web_search = create_web_search_tool()
         self.register_tool(
             tool=web_search,
             category="web",
             tags=["search", "internet", "realtime"],
+        )
+
+        # 注册地点搜索工具
+        places_search = create_places_search_tool()
+        self.register_tool(
+            tool=places_search,
+            category="web",
+            tags=["search", "places", "location", "travel"],
         )
 
     def _register_map_tools(self) -> None:
@@ -141,7 +150,7 @@ class ToolManager:
             "map_live_weather",
             "map_forecast_weather",
         ]
-        self._toolsets["web_search"] = ["web_search"]
+        self._toolsets["web_search"] = ["web_search", "places_search"]
         self._toolsets["map_services"] = self._toolsets["travel_planning"]
         self._toolsets["all"] = list(self._tools.keys())
 
