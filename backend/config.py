@@ -1,141 +1,102 @@
 import os
+from pathlib import Path
+from secrets import token_urlsafe
+from typing import Self
 
 import yaml
-from pydantic import BaseModel
-from pydantic import field_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, SecretStr, model_validator
+
+BACKEND_DIR = Path(__file__).resolve().parent
 
 
-def _load_raw_config():
-    """
-    加载配置，优先级顺序: 环境变量 > dev.env > .env > config.yaml
-    """
-    conf = {}
+class Settings(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
 
-    # 1. 从 config.yaml 加载
-    if os.path.exists("config.yaml"):
-        with open("config.yaml", "r") as f:
-            yaml_config = yaml.safe_load(f)
-            if isinstance(yaml_config, dict):
-                conf.update(yaml_config)
+    debug: bool = True
+    db_uri: str = f"sqlite:///{BACKEND_DIR / 'travelplanner.sqlite3'}"
+    jwt_secret: SecretStr | None = None
+    jwt_token_expire_days: int = Field(default=7, ge=1, le=90)
+    cors_origins: list[str] = [
+        "http://localhost:8080",
+        "http://127.0.0.1:8080",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost",
+        "http://127.0.0.1",
+    ]
 
-    def parse_env_file(file_path):
-        if os.path.exists(file_path):
-            with open(file_path, "r") as f:
-                for line in f:
-                    line = line.strip()
-                    if line and not line.startswith("#") and "=" in line:
-                        key, value = line.split("=", 1)
-                        conf[key.strip()] = value.strip()
+    planning_timeout: float = Field(default=240, gt=0, le=900)
+    planning_poll_interval: float = Field(default=0.5, gt=0, le=30)
+    provider_concurrency: int = Field(default=4, ge=1, le=32)
 
-    # 2. 从 .env 文件加载
-    parse_env_file(".env")
+    amap_key: SecretStr | None = None
+    amap_security_key: SecretStr | None = None
+    amap_base_url: HttpUrl = HttpUrl("https://restapi.amap.com")
+    amap_timeout: float = Field(default=8, gt=0, le=60)
+    amap_max_requests_per_second: float = Field(default=4, gt=0, le=100)
+    amap_retry_count: int = Field(default=2, ge=0, le=5)
+    amap_retry_delay: float = Field(default=0.5, gt=0, le=10)
+    map_poi_limit: int = Field(default=12, ge=1, le=25)
+    route_search_samples: int = Field(default=4, ge=1, le=12)
+    route_search_radius_m: int = Field(default=15_000, ge=1, le=50_000)
+    smart_candidate_limit: int = Field(default=6, ge=1, le=20)
 
-    # 3. 从 dev.env 文件加载 (覆盖 .env)
-    parse_env_file("dev.env")
+    serper_api_key: SecretStr | None = None
+    serper_base_url: HttpUrl = HttpUrl("https://google.serper.dev")
+    serper_timeout: float = Field(default=10, gt=0, le=60)
+    search_result_limit: int = Field(default=8, ge=1, le=20)
 
-    # 4. 从环境变量加载 (最高优先级)
-    for key, value in os.environ.items():
-        conf[key] = value
+    llm_api_key: SecretStr | None = None
+    llm_model: str | None = None
+    llm_base_url: HttpUrl = HttpUrl("https://api.openai.com/v1")
+    llm_timeout: float = Field(default=90, gt=0, le=300)
+    llm_validation_attempts: int = Field(default=3, ge=1, le=6)
+    llm_tool_rounds: int = Field(default=4, ge=1, le=12)
+    llm_tool_call_limit: int = Field(default=16, ge=1, le=60)
 
-    # For consistency, convert all keys to lowercase to match Pydantic model fields
-    return {k.lower(): v for k, v in conf.items()}
+    @property
+    def planning_configured(self) -> bool:
+        return bool(self.amap_key and self.serper_api_key and self.llm_api_key and self.llm_model)
 
+    smtp_host: str | None = None
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_sender: str | None = None
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_ssl: bool = False
 
-_RAW_CONFIG = _load_raw_config()
-
-
-class Config(BaseModel):
-    debug: bool
-
-    # region 日志配置
-    log_dir: str
-    log_level: str
-    log_info_name: str
-    log_error_name: str
-    log_stdout: bool
-    log_format: str = "%(asctime)s|%(levelname)-8s|%(funcName)s:%(lineno)d - %(message)s"
-    log_date_format: str = "%Y-%m-%d %H:%M:%S.%f"[:-3]  # 精确到毫秒
-    # endregion
-
-    # region DB
-    db_pool_size: int
-    db_pool_recycle: int
-    db_echo: bool
-    db_uri: str
-    # endregion
-
-    # region LLM
-    llm_model: str
-    llm_api_key: str
-    llm_base_url: str
-    llm_retry_count: int
-    llm_timeout: int
-    llm_temperature: float
-    # endregion
-
-    # region 会话压缩配置
-    compression_token_threshold_ratio: float
-    compression_preserve_ratio: float
-    compression_min_messages: int
-    compression_model_token_limit: int
-    compression_enable_auto: bool
-    compression_max_attempts: int
-    compression_min_ratio: float
-    compression_max_inflation: float
-    compression_preserve_system: bool
-    compression_preserve_tools: bool
-    compression_semantic_preservation: bool
-    # endregion
-
-    # region 其他参数
-    jwt_token_expire_days: int
-    jwt_secret: str
-    secret_key: bytes  # Stored as bytes
-
-    @field_validator("secret_key", mode="before")
-    @classmethod
-    def encode_secret_key(cls, v):
-        if isinstance(v, str):
-            return v.encode("utf-8")
-        return v
-
-    # endregion
-
-    # region 高德地图配置
-    amap_key: str  # 高德地图APIKey
-    amap_sig: str | None = None  # 高德地图数字签名（可选，若有则必须提供）
-    amap_timeout: int = 30  # 请求超时时间（秒）
-    amap_retry_count: int = 3  # 重试次数
-    amap_retry_delay: int = 1  # 重试延迟（秒）
-    amap_base_url: str = "https://restapi.amap.com"  # API基础URL
-    amap_max_requests_per_second: int = 2  # 每秒最大请求数（避免配额限制）
-    # endregion
-
-    # region Web搜索工具配置
-    serper_api_key: str | None = None  # Google Serper API密钥
-    serper_search_max_results: int = 10  # 搜索结果最大数量
-    # endregion
-
-    # region LLM工具配置
-    tools_enable_caching: bool = True  # 启用工具结果缓存
-    tools_cache_ttl: int = 300  # 缓存过期时间（秒）
-    # endregion
-
-    class Config:
-        extra = "ignore"
+    @model_validator(mode="after")
+    def validate_configuration(self) -> Self:
+        if self.jwt_secret is None:
+            if not self.debug:
+                raise ValueError("debug 关闭时需要配置 jwt_secret")
+            self.jwt_secret = SecretStr(token_urlsafe(48))
+        if len(self.jwt_secret.get_secret_value().encode()) < 32:
+            raise ValueError("jwt_secret 至少需要 32 字节")
+        if bool(self.llm_api_key) != bool(self.llm_model):
+            raise ValueError("llm_api_key 和 llm_model 需要同时配置")
+        if bool(self.smtp_host) != bool(self.smtp_sender):
+            raise ValueError("smtp_host 和 smtp_sender 需要同时配置")
+        if bool(self.smtp_username) != bool(self.smtp_password):
+            raise ValueError("smtp_username 和 smtp_password 需要同时配置")
+        return self
 
 
-# Instantiate the config object.
-# Pydantic will handle validation and type casting.
-# If any required setting is missing from all sources, this will raise an error.
-CONFIG = Config(**_RAW_CONFIG)
+def load_settings() -> Settings:
+    path = Path(os.environ.get("TRAVELPLANNER_CONFIG", BACKEND_DIR / "config.yaml"))
+    file_values = {}
+    if path.is_file() or "TRAVELPLANNER_CONFIG" in os.environ:
+        file_values = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if file_values is None:
+            file_values = {}
+        if not isinstance(file_values, dict):
+            raise ValueError("配置文件必须是 YAML 映射")
 
-
-class CONSTANTS:
-    """
-    常量定义：常量类型_常量名称
-    """
-
-    FORMAT_DATE = "%Y-%m-%d %H:%M:%S"
-    JWT_ALGORITHM = "HS256"
-    ID_LENGTH = 24
+    values = {
+        field: os.environ.get(f"TRAVELPLANNER_{field.upper()}", file_values.get(field))
+        for field in Settings.model_fields
+    }
+    values = {key: value for key, value in values.items() if value is not None and value != ""}
+    if isinstance(values.get("cors_origins"), str):
+        values["cors_origins"] = [origin.strip() for origin in values["cors_origins"].split(",") if origin.strip()]
+    return Settings.model_validate(values)

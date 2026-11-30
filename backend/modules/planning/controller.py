@@ -1,436 +1,429 @@
-from fastapi import BackgroundTasks
-from utils import DatabaseManager
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import timedelta
+from itertools import pairwise
 
-from .enums import PlanningTypeEnum
-from .models import *
+from backend.config import Settings
+from backend.modules.amap import AMapSDK
+from backend.modules.amap.services.search import (
+    ATTRACTION_TYPES,
+    DINING_TYPES,
+    LODGING_TYPES,
+)
+from backend.modules.llm import LanguageModel
+
+from .draft import DestinationIdeas, TripDraft, WaypointIdeas
+from .enums import PlanningType, RoutePreference, Transport
+from .itinerary import (
+    PLAN_INSTRUCTIONS,
+    Itinerary,
+    Leg,
+    Stop,
+    ValidatedPlan,
+    poi_prompt,
+)
+from .locations import (
+    POI,
+    Place,
+    PlanningError,
+    RouteMeasure,
+    meters_between,
+    name_key,
+    route_sample,
+)
+from .schemas import (
+    MultiRequest,
+    MultiResult,
+    PlanResult,
+    RouteRequest,
+    RouteResult,
+    SingleRequest,
+    SingleResult,
+    SmartRequest,
+    SmartResult,
+    TripRequest,
+)
+from .search import Reference, Search
+from .tools import ItineraryTools
+from .transport import Routing
+
+REPAIRABLE = {"invalid_model_output", "invalid_schedule", "invalid_budget", "budget_unverified", "over_budget"}
 
 
-class PlanningController:
-    """
-    规划逻辑控制器
-    """
+@dataclass(frozen=True)
+class Mode:
+    request: type[TripRequest]
+    run: Callable[["PlanningRun", TripRequest], Awaitable[PlanResult]]
 
-    @staticmethod
-    def plan_single(task_id: int):
-        """
-        执行单一目的地规划
-        """
-        import time
-        from datetime import datetime, timezone
 
-        try:
-            # 获取任务信息
-            with DatabaseManager() as db:
-                task = db.query(PlanningSingleTask).filter(PlanningSingleTask.id == task_id).first()
-                if not task:
-                    print(f"未找到任务 ID: {task_id}")
-                    return
+class Planner:
+    def __init__(self, amap: AMapSDK, search: Search, model: LanguageModel, settings: Settings):
+        self.amap = amap
+        self.search = search
+        self.model = model
+        self.settings = settings
 
-                # 更新状态为处理中
-                task.status = "processing"
-                db.commit()
-                print(f"后台任务：开始为规划 '{task.id}' 进行单一目的地规划...")
+    async def plan(self, task_id: int, mode: PlanningType, payload: dict) -> PlanResult:
+        definition = MODES[mode]
+        trip = definition.request.model_validate(payload)
+        run = PlanningRun(task_id, self, trip)
+        return await definition.run(run, trip)
 
-            # 模拟规划处理时间（10-30秒）
-            import random
 
-            processing_time = random.randint(10, 30)
-            print(f"模拟规划处理，预计需要 {processing_time} 秒...")
-            time.sleep(processing_time)
+class PlanningRun:
+    def __init__(self, task_id: int, planner: Planner, trip: TripRequest):
+        self.task_id = task_id
+        self.trip = trip
+        self.amap = planner.amap
+        self.search = planner.search
+        self.model = planner.model
+        self.settings = planner.settings
+        preference = trip.route_preference if isinstance(trip, RouteRequest) else RoutePreference.BALANCED
+        self.routing = Routing(self.amap, self.search, self.model, trip.transport_mode, preference)
+        self.places: dict[str, Place] = {}
 
-            # 创建规划结果
-            with DatabaseManager() as db:
-                # 重新获取任务以确保数据一致性
-                task = db.query(PlanningSingleTask).filter(PlanningSingleTask.id == task_id).first()
+    async def place(self, name: str) -> Place:
+        key = name_key(name)
+        if key not in self.places:
+            self.places[key] = await self.amap.geocoding.resolve(name)
+        return self.places[key]
 
-                total_days = (task.return_date - task.departure_date).days + 1
-
-                # 生成示例规划结果
-                result = PlanningSingleResult(
-                    task_id=task.id,
-                    plan_title=f"{task.target}深度游 - {total_days}日精彩行程",
-                    plan_description=f"为您精心规划的{task.target}深度游行程，涵盖必游景点、当地美食、文化体验等精彩内容。",
-                    total_days=total_days,
-                    estimated_budget=total_days * 500,  # 每天预算500元
-                    daily_plan=[
-                        {
-                            "day": i,
-                            "date": (task.departure_date.date() + __import__("datetime").timedelta(days=i - 1)).isoformat(),
-                            "title": f"第{i}天 - {task.target}探索之旅",
-                            "activities": [
-                                {
-                                    "time": "09:00",
-                                    "activity": f"{task.target}主要景点游览",
-                                    "description": "探索当地著名景点，感受历史文化魅力",
-                                    "duration": "3小时",
-                                    "location": f"{task.target}市中心",
-                                },
-                                {
-                                    "time": "12:00",
-                                    "activity": "当地特色午餐",
-                                    "description": "品尝地道美食，体验当地饮食文化",
-                                    "duration": "1.5小时",
-                                    "location": f"{task.target}美食街",
-                                },
-                                {
-                                    "time": "14:00",
-                                    "activity": "文化体验活动",
-                                    "description": "参与当地文化活动，深度了解民俗风情",
-                                    "duration": "2小时",
-                                    "location": f"{task.target}文化中心",
-                                },
-                                {
-                                    "time": "18:00",
-                                    "activity": "自由活动时间",
-                                    "description": "漫步街头，购买纪念品，享受轻松时光",
-                                    "duration": "2小时",
-                                    "location": f"{task.target}商业区",
-                                },
-                            ],
-                        }
-                        for i in range(1, total_days + 1)
-                    ],
-                    highlights=[
-                        f"深度探索{task.target}的文化底蕴",
-                        "品尝地道特色美食",
-                        "体验当地民俗文化",
-                        "专业导游讲解历史故事",
-                        "合理安排行程，劳逸结合",
-                    ],
-                    tips=[
-                        f"建议提前预订{task.target}热门景点门票",
-                        "准备舒适的步行鞋，部分景点需要较多步行",
-                        "关注当地天气变化，适时增减衣物",
-                        "尊重当地风俗习惯，注意文明旅游",
-                        "保持联络畅通，注意人身和财产安全",
-                    ],
+    async def build_legs(self, source: Place, stops: list[Stop]) -> list[Leg]:
+        locations = [source, *(stop.place for stop in stops), source]
+        pairs = list(pairwise(locations))
+        routes = await asyncio.gather(
+            *(self.routing.measure(start, end) for start, end in pairs), return_exceptions=True
+        )
+        legs = []
+        for index, ((start, end), route) in enumerate(zip(pairs, routes, strict=True)):
+            if isinstance(route, BaseException):
+                raise route
+            departure = self.trip.departure_date if index == 0 else stops[index - 1].departure_date
+            arrival = self.trip.return_date if index == len(stops) else stops[index].arrival_date
+            if (
+                departure
+                and arrival
+                and route.seconds >= (arrival - departure + timedelta(days=1)).total_seconds()
+            ):
+                raise PlanningError(
+                    "invalid_schedule", f"「{start.name}」到「{end.name}」的交通耗时超过可用日期。"
                 )
+            legs.append(Leg(start, end, route, departure, arrival))
+        return legs
 
-                db.add(result)
+    async def fill_stop(self, stop: Stop) -> list[Reference]:
+        if stop.waypoint:
+            stop.sights[stop.waypoint.key] = stop.waypoint
+            return []
+        city = stop.place
+        keywords = " ".join(self.trip.activity_preferences or []) or " ".join(
+            self.trip.attraction_categories or []
+        )
+        sightings = self.amap.search.text_search(city.region, ATTRACTION_TYPES, keywords)
+        food = self.amap.search.text_search(city.region, DINING_TYPES)
+        web = self.search.search(
+            f"{city.name} {self.trip.departure_date:%Y年%m月} 旅游 景点 开放时间 门票 住宿 餐饮 价格",
+            f"destination-{city.region}-{city.point[0]:g}-{city.point[1]:g}",
+        )
+        searches = [sightings, food, web]
+        need_hotel = self.trip.days > 1 and (not stop.arrival_date or stop.arrival_date < stop.departure_date)
+        if need_hotel:
+            searches.append(self.amap.search.text_search(city.region, LODGING_TYPES))
+        results = await asyncio.gather(*searches, return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+        sights, dining, references, *hotel_results = results
+        if not sights and keywords:
+            sights = await self.amap.search.text_search(city.region, ATTRACTION_TYPES)
+        if not sights:
+            raise PlanningError("no_attractions", f"高德地图没有返回「{city.name}」的可用景点。")
+        stop.sights.update({item.key: item for item in sights})
+        stop.dining.update({item.key: item for item in dining})
+        if hotel_results:
+            stop.hotels.update({item.key: item for item in hotel_results[0]})
+        return references
 
-                # 更新任务状态为完成
-                task.status = "completed"
-                db.commit()
-
-                print(f"规划 '{task.id}' 执行完成！")
-
-        except Exception as e:
-            # 更新状态为失败
+    async def propose(
+        self,
+        mode: PlanningType,
+        stops: list[Stop],
+        legs: list[Leg],
+        notes: list[Reference],
+        *,
+        max_stay_minutes: int | None = None,
+        recommendation_ids: list[str] | None = None,
+    ) -> ValidatedPlan:
+        # The cap is checked against the entire party's known costs before any model scheduling.
+        cap = self.trip.budget_max
+        if cap is not None and sum(leg.cost(self.trip.group_size) or 0 for leg in legs) > cap:
+            raise PlanningError("over_budget", "已查询的跨城交通费用超过预算上限。")
+        if sum(leg.minimum_minutes for leg in legs) >= self.trip.days * 24 * 60:
+            raise PlanningError("invalid_schedule", "跨城交通已超过行程可用时间。")
+        itinerary = Itinerary(
+            self.trip,
+            stops,
+            legs,
+            [*self.routing.references.values(), *notes],
+            max_stay_minutes,
+        )
+        toolbox = ItineraryTools(self.amap, self.search, itinerary)
+        last_error = None
+        for _ in range(self.settings.llm_validation_attempts):
+            payload = {"planning_mode": mode.value, **itinerary.prompt()}
+            if last_error:
+                payload["correction"] = str(last_error)
             try:
-                with DatabaseManager() as db:
-                    task = db.query(PlanningSingleTask).filter(PlanningSingleTask.id == task_id).first()
-                    if task:
-                        task.status = "failed"
-                        db.commit()
-            except:
-                pass
-            print(f"规划 '{task_id}' 执行失败: {str(e)}")
+                draft = await self.model.generate(PLAN_INSTRUCTIONS, payload, TripDraft, toolbox.declarations())
+                if recommendation_ids:
+                    draft.evidence_ids.extend(recommendation_ids)
+                return itinerary.validate(draft, self.task_id)
+            except PlanningError as exc:
+                if exc.code not in REPAIRABLE:
+                    raise
+                last_error = exc
+        raise last_error
 
-    @staticmethod
-    def plan_route(task_id: int):
-        """
-        执行沿途游玩规划
-        """
-        import time
-        from datetime import datetime, timezone
+    async def single(self, trip: SingleRequest) -> SingleResult:
+        source = await self.place(trip.source)
+        stop = Stop(await self.place(trip.target))
+        legs = await self.build_legs(source, [stop])
+        refs = await self.fill_stop(stop)
+        plan = await self.propose(PlanningType.SINGLE, [stop], legs, refs)
+        return SingleResult(**plan.summary, daily_plan=plan.days, highlights=plan.highlights, tips=plan.tips)
 
-        try:
-            # 获取任务信息
-            with DatabaseManager() as db:
-                task = db.query(PlanningRouteTask).filter(PlanningRouteTask.id == task_id).first()
-                if not task:
-                    print(f"未找到任务 ID: {task_id}")
-                    return
+    async def select_waypoints(
+        self,
+        trip: RouteRequest,
+        source: Place,
+        target: Place,
+        direct: RouteMeasure,
+    ) -> list[POI]:
+        if not trip.max_stopovers or not trip.max_stopover_duration or trip.transport_mode == Transport.PLANE:
+            return []
+        shape = direct.shape or (source.point, target.point)
+        points = route_sample(shape, self.settings.route_search_samples)
+        matches = await asyncio.gather(
+            *(self.amap.search.nearby(point, self.settings.route_search_radius_m) for point in points),
+            return_exceptions=True,
+        )
+        max_meters = direct.meters + trip.max_detour_distance * 1000
+        sampled: dict[str, tuple[float, float, POI]] = {}
+        for index, group in enumerate(matches):
+            if isinstance(group, BaseException):
+                raise group
+            for poi in group:
+                to_poi = meters_between(source.point, poi.place.point)
+                from_poi = meters_between(poi.place.point, target.point)
+                if to_poi + from_poi <= max_meters and to_poi > 0 and from_poi > 0:
+                    position = index + to_poi / (to_poi + from_poi)
+                    separation = meters_between(points[index], poi.place.point)
+                    if poi.key not in sampled or separation < sampled[poi.key][0]:
+                        sampled[poi.key] = separation, position, poi
+        options = {key: (order, poi) for key, (_, order, poi) in sampled.items()}
+        if not options:
+            return []
+        chosen = await self.model.generate(
+            "按路线偏好和偏好停留类型选择适合的真实途经景点。只返回给出的 poi_id。"
+            "优先使用靠近路线、停留时间可行的地点。max_stopovers 是上限。"
+            "保持沿路线前进的顺序。不能满足偏好或线路条件时可返回空列表。",
+            {
+                "source": source.name,
+                "target": target.name,
+                "route_preference": trip.route_preference,
+                "preferred_stop_types": trip.preferred_stop_types,
+                "max_stopovers": trip.max_stopovers,
+                "max_stopover_minutes": trip.max_stopover_duration * 60,
+                "options": [{**poi_prompt(poi), "route_order": order} for order, poi in options.values()],
+            },
+            WaypointIdeas,
+        )
+        if any(key not in options for key in chosen.poi_ids):
+            raise PlanningError("invalid_model_output", "模型推荐了缺少地图资料的途经点。")
+        accepted: list[tuple[float, POI]] = []
+        outbound = [direct]
+        for key in dict.fromkeys(chosen.poi_ids):
+            if len(accepted) == trip.max_stopovers:
+                break
+            candidate = options[key]
+            ordered = sorted([*accepted, candidate], key=lambda item: item[0])
+            index = ordered.index(candidate)
+            poi = candidate[1]
+            first = source if index == 0 else accepted[index - 1][1].place
+            second = target if index == len(accepted) else accepted[index][1].place
+            found = await asyncio.gather(
+                self.routing.measure(first, poi.place),
+                self.routing.measure(poi.place, second),
+                return_exceptions=True,
+            )
+            for item in found:
+                if isinstance(item, BaseException) and (
+                    not isinstance(item, PlanningError) or item.code != "no_route"
+                ):
+                    raise item
+            if any(isinstance(item, PlanningError) for item in found):
+                continue
+            proposed = [*outbound[:index], *found, *outbound[index + 1 :]]
+            if sum(route.meters for route in proposed) <= max_meters:
+                accepted, outbound = ordered, proposed
+        return [poi for _, poi in accepted]
 
-                # 更新状态为处理中
-                task.status = "processing"
-                db.commit()
-                print(f"后台任务：开始为规划 '{task.id}' 进行沿途游玩规划...")
-
-            # 模拟规划处理时间
-            import random
-
-            processing_time = random.randint(15, 35)
-            print(f"模拟路线规划处理，预计需要 {processing_time} 秒...")
-            time.sleep(processing_time)
-
-            # 创建规划结果
-            with DatabaseManager() as db:
-                task = db.query(PlanningRouteTask).filter(PlanningRouteTask.id == task_id).first()
-
-                total_days = (task.return_date - task.departure_date).days + 1
-
-                result = PlanningRouteResult(
-                    task_id=task.id,
-                    plan_title=f"从{task.source}到{task.target}的沿途游玩之旅",
-                    plan_description=f"精心规划的从{task.source}到{task.target}路线，沿途安排{task.max_stopovers}个精彩停留点。",
-                    total_days=total_days,
-                    estimated_budget=total_days * 600,
-                    daily_plan=[
-                        {
-                            "day": i,
-                            "date": (task.departure_date.date() + __import__("datetime").timedelta(days=i - 1)).isoformat(),
-                            "title": f"第{i}天 - 沿途探索",
-                            "route": f"从{task.source}向{task.target}前进" if i == 1 else f"继续向{task.target}行进",
-                            "activities": [
-                                {
-                                    "time": "08:00",
-                                    "activity": "出发",
-                                    "description": "开始今日的旅程",
-                                    "location": task.source if i == 1 else "沿途驿站",
-                                },
-                                {
-                                    "time": "10:30",
-                                    "activity": "沿途景点游览",
-                                    "description": "探索沿途特色景点",
-                                    "duration": "2小时",
-                                },
-                                {
-                                    "time": "15:00",
-                                    "activity": "当地文化体验",
-                                    "description": "体验沿途地区特色文化",
-                                    "duration": "1.5小时",
-                                },
-                            ],
-                        }
-                        for i in range(1, total_days + 1)
-                    ],
-                    route_plan=[
-                        {
-                            "segment": i,
-                            "from": task.source if i == 1 else f"沿途点{i-1}",
-                            "to": f"沿途点{i}" if i < task.max_stopovers else task.target,
-                            "distance": f"{random.randint(80, 200)}公里",
-                            "duration": f"{random.randint(1, 3)}小时",
-                            "route_type": task.route_preference,
-                        }
-                        for i in range(1, task.max_stopovers + 2)
-                    ],
-                    waypoints=[
-                        {
-                            "name": f"沿途精彩点{i}",
-                            "type": (random.choice(task.preferred_stop_types) if task.preferred_stop_types else "自然景观"),
-                            "stay_duration": f"{task.max_stopover_duration}小时",
-                            "description": "值得停留的精彩地点",
-                        }
-                        for i in range(1, task.max_stopovers + 1)
-                    ],
+    async def route(self, trip: RouteRequest) -> RouteResult:
+        source = await self.place(trip.source)
+        target = Stop(await self.place(trip.target))
+        direct = await self.routing.measure(source, target.place)
+        if not direct.meters:
+            raise PlanningError("same_location", "起点和终点解析为同一地点，请调整沿途游玩的起终点。")
+        waypoints = await self.select_waypoints(trip, source, target.place, direct)
+        refs = await self.fill_stop(target)
+        for picked in (waypoints, []) if waypoints else ([],):
+            stops = [*(Stop(poi.place, waypoint=poi, sights={poi.key: poi}) for poi in picked), target]
+            try:
+                legs = await self.build_legs(source, stops)
+                plan = await self.propose(
+                    PlanningType.ROUTE,
+                    stops,
+                    legs,
+                    refs,
+                    max_stay_minutes=trip.max_stopover_duration * 60,
                 )
+            except PlanningError as exc:
+                if picked and exc.code in REPAIRABLE:
+                    continue
+                raise
+            detour = max(0, sum(leg.measure.meters for leg in legs[:-1]) - direct.meters)
+            if len(picked) < len(waypoints):
+                plan.summary["planning_notes"].append("已按可用日期和费用调整途经点。")
+            return RouteResult(
+                **plan.summary,
+                daily_plan=plan.days,
+                route_plan=plan.route,
+                waypoints=plan.waypoints,
+                estimated_detour_distance=detour / 1000,
+            )
+        raise RuntimeError("route produced no plan")
 
-                db.add(result)
-                task.status = "completed"
-                db.commit()
+    async def multi(self, trip: MultiRequest) -> MultiResult:
+        source = await self.place(trip.source)
+        stops = [
+            Stop(await self.place(node.location), node.arrival_date, node.departure_date)
+            for node in trip.nodes_schedule
+        ]
+        legs = await self.build_legs(source, stops)
+        found = await asyncio.gather(*(self.fill_stop(stop) for stop in stops), return_exceptions=True)
+        refs = []
+        for result in found:
+            if isinstance(result, BaseException):
+                raise result
+            refs.extend(result)
+        plan = await self.propose(PlanningType.MULTI, stops, legs, refs)
+        return MultiResult(
+            **plan.summary,
+            nodes_details=plan.nodes,
+            daily_plan=plan.days,
+            route_plan=plan.route,
+            highlights=plan.highlights,
+        )
 
-                print(f"路线规划 '{task.id}' 执行完成！")
-
-        except Exception as e:
+    async def smart(self, trip: SmartRequest) -> SmartResult:
+        source = await self.place(trip.source)
+        environment = trip.preferred_environment
+        questions = [
+            f"{source.name} 出发 {trip.max_travel_distance}公里内 {environment} 旅游目的地 {trip.departure_date:%m月} 推荐",
+            f"{source.name} {trip.transport_mode} 周边 {environment} 景点 {trip.days}日游 交通",
+        ]
+        found = await asyncio.gather(
+            *(self.search.search(q, f"smart-{index}") for index, q in enumerate(questions)), return_exceptions=True
+        )
+        refs = {}
+        for result in found:
+            if isinstance(result, BaseException):
+                raise result
+            refs.update({reference.id: reference for reference in result})
+        if not refs:
+            raise PlanningError("no_destination", "网页检索未找到与出行范围和偏好相符的目的地资料。")
+        ideas = await self.model.generate(
+            "从实际搜索资料中选出匹配环境、时间、交通和预算偏好的目的地，并按匹配程度排序。"
+            "核对每个避免条件。候选可能属于回避地区、存在回避情形或缺少相关依据时，跳过该候选。"
+            "每个候选的地点名称须出现在所引用的参考资料中。提供有依据的推荐理由。"
+            "候选数量上限见 limit。允许返回空列表。",
+            {
+                "source": source.name,
+                "limit": self.settings.smart_candidate_limit,
+                "trip": trip.model_dump(mode="json", exclude_none=True),
+                "references": [item.prompt() for item in refs.values()],
+            },
+            DestinationIdeas,
+        )
+        exclusions = {name_key(name) for name in trip.avoid_regions}
+        tried = {source.point}
+        max_meters = trip.max_travel_distance * 1000
+        for candidate in ideas.candidates[: self.settings.smart_candidate_limit]:
+            if set(candidate.evidence_ids) - refs.keys():
+                continue
+            linked = [refs[key] for key in dict.fromkeys(candidate.evidence_ids)]
+            if not any(name_key(candidate.name) in name_key(f"{item.title} {item.excerpt}") for item in linked):
+                continue
             try:
-                with DatabaseManager() as db:
-                    task = db.query(PlanningRouteTask).filter(PlanningRouteTask.id == task_id).first()
-                    if task:
-                        task.status = "failed"
-                        db.commit()
-            except:
-                pass
-            print(f"路线规划 '{task_id}' 执行失败: {str(e)}")
-
-    @staticmethod
-    def plan_multi(task_id: int):
-        """
-        执行多节点规划
-        """
-        import time
-        from datetime import datetime, timezone
-
-        try:
-            # 获取任务信息
-            with DatabaseManager() as db:
-                task = db.query(PlanningMultiTask).filter(PlanningMultiTask.id == task_id).first()
-                if not task:
-                    print(f"未找到任务 ID: {task_id}")
-                    return
-
-                # 更新状态为处理中
-                task.status = "processing"
-                db.commit()
-                print(f"后台任务：开始为规划 '{task.id}' 进行多节点规划...")
-
-            # 模拟规划处理时间
-            import random
-
-            processing_time = random.randint(20, 40)
-            print(f"模拟多节点规划处理，预计需要 {processing_time} 秒...")
-            time.sleep(processing_time)
-
-            # 创建规划结果
-            with DatabaseManager() as db:
-                task = db.query(PlanningMultiTask).filter(PlanningMultiTask.id == task_id).first()
-
-                total_days = (task.return_date - task.departure_date).days + 1
-                node_count = len(task.nodes_schedule) if task.nodes_schedule else 3
-
-                result = PlanningMultiResult(
-                    task_id=task.id,
-                    plan_title=f"多节点精彩之旅 - {node_count}个目的地",
-                    plan_description=f"精心安排的多节点旅行规划，涵盖{node_count}个精彩目的地的深度体验。",
-                    total_days=total_days,
-                    estimated_budget=total_days * 800,
-                    nodes_details=[
-                        {
-                            "node_id": i,
-                            "destination": f"目的地{i}",
-                            "arrival_date": (task.departure_date.date() + __import__("datetime").timedelta(days=i * 2)).isoformat(),
-                            "departure_date": (task.departure_date.date() + __import__("datetime").timedelta(days=i * 2 + 1)).isoformat(),
-                            "activities": [f"探索{i}号目的地的特色景点", "体验当地文化和美食", "购买特色纪念品"],
-                            "accommodation": f"目的地{i}推荐酒店",
-                            "estimated_cost": random.randint(800, 1500),
-                        }
-                        for i in range(1, node_count + 1)
-                    ],
-                    route_plan=[
-                        {
-                            "from_node": i,
-                            "to_node": i + 1,
-                            "transport_mode": task.transport_mode,
-                            "duration": f"{random.randint(2, 6)}小时",
-                            "cost": random.randint(200, 500),
-                        }
-                        for i in range(node_count)
-                    ],
-                    highlights=[
-                        "多个目的地深度游览体验",
-                        "优化的交通路线安排",
-                        "当地特色文化体验",
-                        "完整的住宿和餐饮规划",
-                        "详细的预算分析和建议",
-                    ],
+                destination = await self.place(candidate.name)
+                if destination.point in tried:
+                    continue
+                tried.add(destination.point)
+                if exclusions & {
+                    name_key(value)
+                    for value in (
+                        destination.name,
+                        destination.province,
+                        destination.city,
+                        destination.district,
+                    )
+                    if value
+                }:
+                    continue
+                if meters_between(source.point, destination.point) > max_meters:
+                    continue
+                outward = await self.routing.measure(source, destination)
+                if outward.meters > max_meters:
+                    continue
+                stop = Stop(destination)
+                legs = await self.build_legs(source, [stop])
+                evidence = [*linked, *(await self.fill_stop(stop))]
+                plan = await self.propose(
+                    PlanningType.SMART,
+                    [stop],
+                    legs,
+                    evidence,
+                    recommendation_ids=[item.id for item in linked],
                 )
-
-                db.add(result)
-                task.status = "completed"
-                db.commit()
-
-                print(f"多节点规划 '{task.id}' 执行完成！")
-
-        except Exception as e:
-            try:
-                with DatabaseManager() as db:
-                    task = db.query(PlanningMultiTask).filter(PlanningMultiTask.id == task_id).first()
-                    if task:
-                        task.status = "failed"
-                        db.commit()
-            except:
-                pass
-            print(f"多节点规划 '{task_id}' 执行失败: {str(e)}")
-
-    @staticmethod
-    def plan_smart(task_id: int):
-        """
-        执行智能推荐规划
-        """
-        import time
-        from datetime import datetime, timezone
-
-        try:
-            # 获取任务信息
-            with DatabaseManager() as db:
-                task = db.query(PlanningSmartTask).filter(PlanningSmartTask.id == task_id).first()
-                if not task:
-                    print(f"未找到任务 ID: {task_id}")
-                    return
-
-                # 更新状态为处理中
-                task.status = "processing"
-                db.commit()
-                print(f"后台任务：开始为规划 '{task.id}' 进行智能推荐规划...")
-
-            # 模拟AI智能分析时间
-            import random
-
-            processing_time = random.randint(25, 45)
-            print(f"模拟AI智能推荐分析，预计需要 {processing_time} 秒...")
-            time.sleep(processing_time)
-
-            # 创建规划结果
-            with DatabaseManager() as db:
-                task = db.query(PlanningSmartTask).filter(PlanningSmartTask.id == task_id).first()
-
-                total_days = (task.return_date - task.departure_date).days + 1
-
-                # 根据偏好智能推荐目的地
-                destinations = ["桂林", "丽江", "厦门", "青岛", "大理", "西安", "成都", "杭州"]
-                recommended_dest = random.choice(destinations)
-
-                result = PlanningSmartResult(
-                    task_id=task.id,
-                    plan_title=f"AI智能推荐 - {recommended_dest}精品之旅",
-                    plan_description=f"基于您的偏好和需求，AI为您智能推荐的{recommended_dest}旅行方案。",
-                    total_days=total_days,
-                    estimated_budget=total_days * 700,
-                    destination=recommended_dest,
-                    recommendation_reasons=f"根据您的出行距离限制({task.max_travel_distance}公里)、环境偏好({task.preferred_environment})等条件，{recommended_dest}是最适合您的目的地选择。",
-                    destination_highlights=[
-                        f"{recommended_dest}独特的自然风光",
-                        "丰富的历史文化底蕴",
-                        "特色美食和小吃体验",
-                        "便利的交通和住宿条件",
-                        "适宜的气候和旅游环境",
-                    ],
-                    daily_plan=[
-                        {
-                            "day": i,
-                            "date": (task.departure_date.date() + __import__("datetime").timedelta(days=i - 1)).isoformat(),
-                            "title": f"第{i}天 - {recommended_dest}探索",
-                            "activities": [
-                                {
-                                    "time": "09:00",
-                                    "activity": f"{recommended_dest}标志性景点游览",
-                                    "description": "探索最具代表性的景点",
-                                    "duration": "3小时",
-                                },
-                                {
-                                    "time": "14:00",
-                                    "activity": "当地文化体验",
-                                    "description": "深入了解当地文化特色",
-                                    "duration": "2小时",
-                                },
-                                {
-                                    "time": "19:00",
-                                    "activity": "特色美食品尝",
-                                    "description": "享受地道美食",
-                                    "duration": "1.5小时",
-                                },
-                            ],
-                        }
-                        for i in range(1, total_days + 1)
-                    ],
-                )
-
-                db.add(result)
-                task.status = "completed"
-                db.commit()
-
-                print(f"智能推荐规划 '{task.id}' 执行完成！")
-
-        except Exception as e:
-            try:
-                with DatabaseManager() as db:
-                    task = db.query(PlanningSmartTask).filter(PlanningSmartTask.id == task_id).first()
-                    if task:
-                        task.status = "failed"
-                        db.commit()
-            except:
-                pass
-            print(f"智能推荐规划 '{task_id}' 执行失败: {str(e)}")
+            except PlanningError as exc:
+                if exc.code in {
+                    "unknown_location",
+                    "no_route",
+                    "no_attractions",
+                    "over_budget",
+                    "invalid_schedule",
+                    "budget_unverified",
+                }:
+                    continue
+                raise
+            return SmartResult(
+                **plan.summary,
+                destination=destination.name,
+                travel_distance_km=outward.meters / 1000,
+                recommendation_reasons=candidate.reasons
+                + [f"核验后的单程距离为 {outward.meters / 1000:g} 公里。"],
+                destination_highlights=plan.highlights,
+                daily_plan=plan.days,
+            )
+        raise PlanningError(
+            "no_destination", "已检索的候选中没有能验证满足环境、避开地区、距离、日期和预算条件的行程。"
+        )
 
 
-def add_planning_tasks(background_tasks: BackgroundTasks, planning_type: PlanningTypeEnum, task_id: int):
-    """根据模型类型添加对应的后台规划任务"""
-    task_map = {
-        PlanningTypeEnum.SINGLE: PlanningController.plan_single,
-        PlanningTypeEnum.ROUTE: PlanningController.plan_route,
-        PlanningTypeEnum.MULTI: PlanningController.plan_multi,
-        PlanningTypeEnum.SMART: PlanningController.plan_smart,
-    }
-    if task := task_map.get(planning_type):
-        background_tasks.add_task(task, task_id)
+MODES = {
+    PlanningType.SINGLE: Mode(SingleRequest, PlanningRun.single),
+    PlanningType.ROUTE: Mode(RouteRequest, PlanningRun.route),
+    PlanningType.MULTI: Mode(MultiRequest, PlanningRun.multi),
+    PlanningType.SMART: Mode(SmartRequest, PlanningRun.smart),
+}

@@ -1,121 +1,109 @@
-import traceback
+import asyncio
+import logging
+from contextlib import asynccontextmanager, suppress
 
-import uvicorn
-from api import *
-from fastapi import FastAPI
-from fastapi import Request
+import httpx
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from utils import *
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import sessionmaker
+from starlette.exceptions import HTTPException
+
+from .api import router
+from .common.api import Database, api_error, make_engine
+from .config import Settings, load_settings
+from .modules.amap import AMapSDK
+from .modules.llm import LanguageModel
+from .modules.planning.controller import Planner
+from .modules.planning.models import PlanningTask
+from .modules.planning.search import Search
+from .modules.planning.worker import PlanningWorker
+
+log = logging.getLogger(__name__)
 
 
-def register_handler(_app):
-    @_app.exception_handler(APIException)
-    async def api_exception_handler(_: Request, ex: APIException):
-        msg = {
-            "code": ex.code,
-            "message": ex.msg,
-            "details": [{"reason": ex.msg, "metadata": {}}],
-        }
-        return JSONResponse(status_code=ex.status_code, content=msg)
+def create_app(
+    settings: Settings | None = None, *, provider_transport: httpx.AsyncBaseTransport | None = None
+) -> FastAPI:
+    settings = settings or load_settings()
 
-    @_app.exception_handler(Exception)
-    async def exception_handler(_: Request, ex: Exception):
-        detail = traceback.format_exception(ex)
-        logger.exception(ex)
-        code, msg, sc = APICode.EXCEPTION.value
-        content = {
-            "code": code,
-            "message": msg,
-            "details": [{"reason": detail[-1].strip(), "metadata": {"location": detail[-2]}}],
-        }
-        return JSONResponse(status_code=sc, content=content)
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        engine = make_engine(settings.db_uri)
+        sessions = sessionmaker(bind=engine, expire_on_commit=False)
+        app.state.sessions = sessions
+        # AMap keys are query parameters. Avoid logging provider request URLs.
+        logging.getLogger("httpx").setLevel(logging.WARNING)
 
-    @_app.exception_handler(RequestValidationError)
-    async def request_validation_handler(_: Request, ex: RequestValidationError):
-        code, msg, sc = APICode.VALIDATION.value
-        content = {
-            "code": code,
-            "message": msg,
-            "details": (
-                [
-                    {
-                        "reason": item["msg"],
-                        "metadata": {
-                            "type": item["type"],
-                            "location": "→".join([str(x) for x in item["loc"]]),
-                        },
-                    }
-                    for item in ex.args[0]
-                ]
-                if CONFIG.debug
-                else []
-            ),
-        }
-        return JSONResponse(status_code=sc, content=content)
+        async with httpx.AsyncClient(
+            transport=provider_transport,
+            limits=httpx.Limits(max_connections=settings.provider_concurrency),
+        ) as client:
+            task = None
+            if settings.planning_configured:
+                planner = Planner(
+                    AMapSDK(client, settings), Search(client, settings), LanguageModel(client, settings), settings
+                )
+                worker = PlanningWorker(
+                    sessions,
+                    planner,
+                    timeout=settings.planning_timeout,
+                    interval=settings.planning_poll_interval,
+                )
+                task = asyncio.create_task(worker.run(), name="planning-worker")
+            try:
+                yield
+            finally:
+                if task:
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
+                await asyncio.to_thread(engine.dispose)
 
-
-def generate_id(api):
-    """
-    生成自定义格式的operationId
-
-    Args:
-        api (APIRoute):
-
-    Returns:
-        str: id
-    """
-    location = api.endpoint.__module__.split(".")[1:]
-    location = ".".join(location)  # 去掉最顶层的api.只保留agent.v1.files这种
-    return f"{location}.{api.endpoint.__name__}"
-
-
-def create_app():
-    """
-    创建并配置FastAPI的APP。
-
-    Returns:
-        FastAPI: 添加上路由信息的APP。
-    """
-    _app = FastAPI(
-        title="API",
-        description="",
-        version="main",
-        generate_unique_id_function=generate_id,
-        openapi_url="/openapi.json" if CONFIG.debug else None,
+    app = FastAPI(
+        title="TravelPlanner",
+        lifespan=lifespan,
+        openapi_url="/openapi.json" if settings.debug else None,
     )
-
-    # 添加CORS中间件
-    _app.add_middleware(
+    app.state.settings = settings
+    app.add_middleware(
         CORSMiddleware,
-        allow_origins=[
-            "http://localhost:8080",  # 前端开发服务器
-            "http://localhost",  # Docker前端
-            "http://localhost:80",  # Docker前端
-            "http://127.0.0.1:8080",  # 前端开发服务器
-            "http://127.0.0.1",
-            "http://127.0.0.1:80",
-        ],
-        allow_credentials=True,
-        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
-        allow_headers=["*"],
+        allow_origins=settings.cors_origins,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
     )
+    app.include_router(router)
 
-    for router in ROUTERS:
-        _app.include_router(router)
+    @app.get("/health", include_in_schema=False)
+    def health(db: Database) -> dict:
+        try:
+            db.execute(select(PlanningTask.id).limit(1))
+        except SQLAlchemyError:
+            raise api_error(503, "db_unavailable", "数据库不可用或尚未迁移。") from None
+        return {"status": "ok", "planning_configured": settings.planning_configured}
 
-    register_handler(_app)
+    @app.exception_handler(HTTPException)
+    async def http_error(_: Request, exc: HTTPException) -> JSONResponse:
+        body = exc.detail if isinstance(exc.detail, dict) else {"code": "http_error", "message": str(exc.detail)}
+        return JSONResponse(body, status_code=exc.status_code, headers=exc.headers)
 
-    return _app
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+        details = [{"field": ".".join(map(str, error["loc"])), "message": error["msg"]} for error in exc.errors()]
+        return JSONResponse(
+            {"code": "validation_error", "message": "请求参数有误。", "details": details},
+            status_code=422,
+        )
+
+    @app.exception_handler(Exception)
+    async def unexpected_error(_: Request, exc: Exception) -> JSONResponse:
+        log.exception("处理请求失败", exc_info=exc)
+        return JSONResponse({"code": "server_error", "message": "服务器处理请求失败。"}, status_code=500)
+
+    return app
 
 
 app = create_app()
-
-if __name__ == "__main__":  # Debug时使用该方法
-    for x in APICode:
-        c, m, s = x.value
-        print(f"错误消息：{m}，错误码：{c}，状态码：{s}")
-    if CONFIG.debug:
-        logger.info("Debug mode")
-    uvicorn.run(app, host="127.0.0.1", port=8000)

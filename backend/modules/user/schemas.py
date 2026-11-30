@@ -1,95 +1,74 @@
-from typing import Optional
+from datetime import datetime
+from typing import Annotated
 
-from common.schema import *
+from pydantic import StringConstraints, field_validator
 
-from .enums import *
+from backend.common.schema import Name, PlanningPreferences, Schema, ShortText
+
+Password = Annotated[str, StringConstraints(min_length=6, max_length=256)]
+Phone = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^\+?[0-9]{6,22}$")]
+Email = Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=254, pattern=r"^(?:[^@\s]+@[^@\s]+\.[^@\s]+)?$")
+]
 
 
-class UserSchema(SchemaBase):
-    """
-    用户基本信息响应
-    """
+class LoginRequest(Schema):
+    username: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=254)]
+    password: Annotated[str, StringConstraints(min_length=1, max_length=256)]
 
+
+class RegisterRequest(Schema):
+    username: Name
+    password: Password
+    phone: Phone
+    email: Email | None = None
+
+    @field_validator("username")
+    @classmethod
+    def normalize_username(cls, value: str) -> str:
+        value = value.casefold()
+        if len(value) > 128:
+            raise ValueError("用户名过长")
+        return value
+
+
+class ChangePassword(Schema):
+    old: Annotated[str, StringConstraints(min_length=1, max_length=256)]
+    new: Password
+
+
+class ResetPassword(LoginRequest):
+    password: Password
+    captcha: Annotated[str, StringConstraints(pattern=r"^[0-9]{6}$")]
+
+
+class ProfileUpdate(Schema):
+    nickname: ShortText | None = None
+    phone: Phone | None = None
+    email: Email | None = None
+    gender: Annotated[str, StringConstraints(strip_whitespace=True, max_length=32)] | None = None
+
+
+class Preferences(PlanningPreferences):
+    display_language: ShortText = "中文"
+
+
+class UserInfo(Schema):
     id: str
     username: str
+    nickname: str
     email: str
     phone: str
-    nickname: str
     gender: str
-    status: UserStatusEnum
+    avatar: str = ""
+    created_at: datetime
     preferences_configured: bool
 
 
-class UserProfileSchema(UserSchema, PlanningPreferencesSchema):
-    """
-    用户完整档案信息（包含偏好设置）
-    """
-
-    display_language: str
+class UserProfile(UserInfo, Preferences):
+    pass
 
 
-class UpdateUserProfileRequest(SchemaBase):
-    """
-    更新用户档案请求
-    """
-
-    nickname: Optional[str] = None
-    email: Optional[str] = None
-    phone: Optional[str] = None
-    gender: Optional[str] = None
-
-
-class UpdatePasswordRequest(SchemaBase):
-    """
-    修改密码
-    """
-
-    old: str
-    new: str
-
-
-class LoginRequest(SchemaBase):
-    """
-    登录认证
-    """
-
-    username: str = Field(title="账号")
-    password: str = Field(title="密码")
-
-
-class LoginResponse(SchemaBase):
-    """
-    登录成功响应
-    """
-
-    user: UserSchema
-    token: str = Field(title="访问令牌")
-
-
-class RegisterRequest(SchemaBase):
-    """
-    注册用户
-    """
-
-    username: str = Field(title="账号")
-    password: str = Field(title="密码")
-    phone: str = Field(title="手机号")
-    email: Optional[str] = Field(None, title="邮箱")
-
-
-class ResetPasswordRequest(SchemaBase):
-    """
-    重置密码
-    """
-
-    username: str = Field(title="账号")
-    password: str = Field(title="密码")
-    captcha: str = Field(title="验证码")
-
-
-class UserPreferencesSchema(PlanningPreferencesSchema):
-    """
-    用户偏好设置响应（仅偏好部分）
-    """
-
-    display_language: Optional[str] = Field("中文", title="规划结果展示语言")
+class LoginResponse(Schema):
+    user: UserInfo
+    token: str

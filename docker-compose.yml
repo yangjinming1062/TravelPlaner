@@ -1,9 +1,7 @@
 services:
-  # 前端服务
   frontend:
-    build: 
+    build:
       context: ./frontend
-      dockerfile: Dockerfile
       args:
         - VITE_API_BASE_URL=/api/v1
     ports:
@@ -12,45 +10,39 @@ services:
       - backend
     restart: unless-stopped
 
-  # 后端API服务
   backend:
-    build: 
+    build:
       context: ./backend
-      dockerfile: Dockerfile
     ports:
       - "8000:8000"
-    # depends_on:
-    #   - database
+    environment:
+      TRAVELPLANNER_DB_URI: "${TRAVELPLANNER_DB_URI:-postgresql+psycopg://travelplanner:${TRAVELPLANNER_DB_PASSWORD:-travelplanner-dev}@database:5432/travelplanner}"
     volumes:
-      - ./logs:/app/logs
-      - ./backend/config.yaml:/app/config.yaml
+      - ./backend/config.yaml:/app/backend/config.yaml:ro
+    depends_on:
+      database:
+        condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
-  # PostgreSQL 数据库
-  # database:
-  #   image: postgres:17
-  #   environment:
-  #     - POSTGRES_DB=travel_planner
-  #     - POSTGRES_USER=admin
-  #     - POSTGRES_PASSWORD=${DB_PASSWORD:-IDoNotKnow}
-  #   volumes:
-  #     - postgres_data:/var/lib/postgresql/data
-  #   ports:
-  #     - "5432:5432"
-  #   restart: unless-stopped
+  database:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: travelplanner
+      POSTGRES_USER: travelplanner
+      POSTGRES_PASSWORD: "${TRAVELPLANNER_DB_PASSWORD:-travelplanner-dev}"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U travelplanner -d travelplanner"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
 
 volumes:
   postgres_data:
-    driver: local
-  redis_data:
-    driver: local
-
-networks:
-  default:
-    name: travel_planner_network
-    driver: bridge

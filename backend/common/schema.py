@@ -1,62 +1,35 @@
-from datetime import datetime
-from typing import Optional
+from typing import Annotated, Self
 
-from pydantic import BaseModel
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-
-class SchemaBase(BaseModel):
-    class Config:
-        """
-        可以通过ORM对象实例序列化Schema
-        """
-
-        from_attributes = True
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+PreferenceName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+ShortText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=128)]
+LongText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=1200)]
+Stars = Annotated[int, Field(ge=1, le=5)]
+Money = Annotated[int, Field(ge=0, le=10_000_000)]
+GroupSize = Annotated[int, Field(ge=1, le=100)]
 
 
-class DateFilterSchema(BaseModel):
-    """
-    时间过滤参数
-    """
-
-    started_at: datetime
-    ended_at: datetime
+class Schema(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
 
 
-class PaginateRequest(BaseModel):
-    """
-    分页类请求共同参数定义
-    """
+class PlanningPreferences(Schema):
+    preferred_transport_modes: list[PreferenceName] | None = Field(default=None, max_length=12)
+    accommodation_level: list[Stars] | None = Field(default=None, max_length=5)
+    activity_preferences: list[PreferenceName] | None = Field(default=None, max_length=20)
+    attraction_categories: list[PreferenceName] | None = Field(default=None, max_length=20)
+    travel_style: LongText | None = None
+    budget_min: Money | None = None
+    budget_max: Money | None = None
+    budget_flexibility: LongText | None = None
+    dietary_restrictions: LongText | None = None
+    group_travel_preference: ShortText | None = None
+    custom_preferences: LongText | None = None
 
-    page: int | None = Field(None, ge=0)
-    size: int | None = Field(None, gt=0)
-    sort: list[str] | None = None
-    export: bool = Field(False, title="是否导出数据")
-    key: list[str] | None = Field(None, title="按ID导出时的ID列表")
-
-
-class PaginateResponse(BaseModel):
-    """
-    分页类响应共同参数定义: 注意子类需要提供类的的注释，因为其作用是提供下载时文档的名称
-    """
-
-    total: int = Field(default=0, title="总数")
-    data: list
-
-
-class PlanningPreferencesSchema(SchemaBase):
-    """
-    通用规划偏好设置
-    """
-
-    preferred_transport_modes: Optional[list[str]] = Field(None, description="偏好交通方式")
-    accommodation_level: Optional[list[int]] = Field(None, description="住宿标准")
-    activity_preferences: Optional[list[str]] = Field(None, description="活动类型偏好")
-    attraction_categories: Optional[list[str]] = Field(None, description="景点类型偏好")
-    travel_style: Optional[str] = Field(None, description="旅游风格")
-    budget_min: Optional[int] = Field(None, ge=0, description="最低预算")
-    budget_max: Optional[int] = Field(None, ge=0, description="最高预算")
-    budget_flexibility: Optional[str] = Field(None, description="预算灵活性")
-    dietary_restrictions: Optional[str] = Field(None, description="饮食限制")
-    group_travel_preference: Optional[str] = Field(None, description="出行类型")
-    custom_preferences: Optional[str] = Field(None, description="附加的需求")
+    @model_validator(mode="after")
+    def check_budget(self) -> Self:
+        if self.budget_min is not None and self.budget_max is not None and self.budget_min > self.budget_max:
+            raise ValueError("最低预算不能高于最高预算")
+        return self

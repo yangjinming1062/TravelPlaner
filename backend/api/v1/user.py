@@ -1,205 +1,150 @@
-from datetime import timedelta
+from typing import Annotated
 
-from common.api import *
-from modules.user import *
+from fastapi import APIRouter, Query, Request
+from sqlalchemy import delete, update
+from sqlalchemy.exc import IntegrityError
 
-router = get_router()
+from backend.common.api import Database, api_error
+from backend.modules.user import reset
+from backend.modules.user.auth import (
+    CurrentUser,
+    dummy_hash,
+    find_user,
+    login_response,
+    passwords,
+    user_info,
+)
+from backend.modules.user.models import PasswordReset, User
+from backend.modules.user.schemas import (
+    ChangePassword,
+    LoginRequest,
+    LoginResponse,
+    Preferences,
+    ProfileUpdate,
+    RegisterRequest,
+    ResetPassword,
+    UserInfo,
+    UserProfile,
+)
+
+router = APIRouter(prefix="/user", tags=["用户"])
 
 
-def _response(user: User):
-    """生成登录响应"""
-    expire = datetime.now() + timedelta(days=CONFIG.jwt_token_expire_days)
-    to_encode = {"uid": user.id, "exp": expire}
-    token = jwt.encode(to_encode, CONFIG.jwt_secret, algorithm=CONSTANTS.JWT_ALGORITHM)
-    return LoginResponse(user=UserSchema.model_validate(user), token=token)
+def email_value(value: str | None) -> str | None:
+    return value.lower() if value else None
 
 
-# region 认证相关接口
-
-
-@router.post("/register", summary="用户注册")
-async def register(request: RegisterRequest) -> LoginResponse:
-    with DatabaseManager() as db:
-        # 检查用户名、邮箱、手机号是否已存在
-        existing_conditions = [User.username == request.username, User.phone == request.phone]
-        if request.email:
-            existing_conditions.append(User.email == request.email)
-
-        sql = select(User).where(or_(*existing_conditions))
-        if db.scalar(sql):
-            raise APIException(APICode.INVALID_USERNAME)
-
-        # 创建新用户
-        user = User(
-            id=generate_key(request.username),
-            username=request.username,
-            password=SecretManager.encrypt(request.password),
-            phone=request.phone,
-            email=request.email or "",
-        )
-        db.add(user)
+def commit_profile(db: Database) -> None:
+    try:
         db.commit()
-        return _response(user)
+    except IntegrityError:
+        db.rollback()
+        raise api_error(409, "account_conflict", "用户名、手机号或邮箱已被使用") from None
 
 
-@router.post("/login", summary="用户登录")
-async def login(request: LoginRequest) -> LoginResponse:
-    with DatabaseManager() as db:
-        sql = select(User).where(
-            or_(
-                User.username == request.username,
-                User.email == request.username,
-                User.phone == request.username,
-            )
-        )
-        if user := db.scalar(sql):
-            if user.status == UserStatusEnum.FORBIDDEN:
-                raise APIException(APICode.FORBIDDEN)
-            if request.password == SecretManager.decrypt(user.password):
-                return _response(user)
-        raise APIException(APICode.INVALID_PASSWORD)
+@router.post("/register")
+def register(data: RegisterRequest, request: Request, db: Database) -> LoginResponse:
+    user = User(
+        username=data.username,
+        password_hash=passwords.hash(data.password),
+        phone=data.phone,
+        email=email_value(data.email),
+    )
+    db.add(user)
+    commit_profile(db)
+    return login_response(user, request.app.state.settings)
 
 
-@router.get("/captcha", summary="获取验证码")
-def get_captcha(username: str):
-    """获取重置密码验证码"""
-    with DatabaseManager() as db:
-        sql = select(User).where(
-            or_(
-                User.username == username,
-                User.email == username,
-                User.phone == username,
-            )
-        )
-        if user := db.scalar(sql):
-            code = generate_key(key_len=6)  # 6位验证码
-            # REDIS.hset("user:captcha", user.id, code)
-            # REDIS.expire("user:captcha", 300)  # 5分钟过期
-            # TODO: 发送验证码（短信/邮件）
-            logger.info(f"验证码已生成: {code} for user {user.id}")
-            return {"message": "验证码已发送"}
-        else:
-            raise APIException(APICode.NOT_FOUND)
+@router.post("/login")
+def login(data: LoginRequest, request: Request, db: Database) -> LoginResponse:
+    user = find_user(db, data.username)
+    verified = passwords.verify(data.password, user.password_hash if user else dummy_hash)
+    if not user or not verified:
+        raise api_error(400, "bad_credentials", "账号或密码不正确")
+    return login_response(user, request.app.state.settings)
 
 
-@router.post("/reset-password", summary="重置密码")
-async def reset_password(request: ResetPasswordRequest) -> LoginResponse:
-    with DatabaseManager() as db:
-        sql = select(User).where(
-            or_(
-                User.username == request.username,
-                User.email == request.username,
-                User.phone == request.username,
-            )
-        )
-        if user := db.scalar(sql):
-            pass
-            # TODO: 验证码验证
-            # if request.captcha == REDIS.hget("user:captcha", user.id):
-            #     user.password = SecretManager.encrypt(request.password)
-            #     # REDIS.hdel("user:captcha", user.id)
-            #     db.commit()
-            #     return _response(user)
-            # else:
-            #     raise APIException(APICode.INVALID_CAPTCHA)
-        raise APIException(APICode.INVALID_PASSWORD)
+@router.get("/info")
+def info(user: CurrentUser) -> UserInfo:
+    return user_info(user)
 
 
-# endregion
-
-# region 用户信息管理接口
-
-
-@router.get("/profile", summary="获取用户完整档案")
-def get_user_profile(user: User = Depends(get_user)) -> UserProfileSchema:
-    """获取用户完整档案信息（包含偏好设置）"""
-    return UserProfileSchema.model_validate(user)
+@router.get("/profile")
+def profile(user: CurrentUser) -> UserProfile:
+    return UserProfile(**user_info(user).model_dump(), **user.preferences)
 
 
-@router.get("/info", summary="获取用户基本信息")
-def get_user_info(user: User = Depends(get_user)) -> UserSchema:
-    """获取用户基本信息（不含偏好设置）"""
-    return UserSchema.model_validate(user)
+@router.put("/profile")
+def update_profile(data: ProfileUpdate, user: CurrentUser, db: Database) -> UserInfo:
+    changes = data.model_dump(exclude_none=True)
+    if "email" in changes:
+        changes["email"] = email_value(changes["email"])
+        if changes["email"] != user.email:
+            db.execute(delete(PasswordReset).where(PasswordReset.user_id == user.id))
+    for key, value in changes.items():
+        setattr(user, key, value)
+    commit_profile(db)
+    return user_info(user)
 
 
-@router.put("/profile", summary="更新用户基本信息")
-def update_user_profile(request: UpdateUserProfileRequest, user: User = Depends(get_user)) -> UserSchema:
-    """更新用户基本信息"""
-    with DatabaseManager() as db:
-        user = db.get(User, user.id)
-        # 只更新提供的字段
-        if request.nickname is not None:
-            user.nickname = request.nickname
-        if request.email is not None:
-            # 检查邮箱是否已被其他用户使用
-            if request.email and db.scalar(select(User).where(User.email == request.email, User.id != user.id)):
-                raise APIException(APICode.INVALID_USERNAME)
-            user.email = request.email
-        if request.phone is not None:
-            # 检查手机号是否已被其他用户使用
-            if db.scalar(select(User).where(User.phone == request.phone, User.id != user.id)):
-                raise APIException(APICode.INVALID_USERNAME)
-            user.phone = request.phone
-        if request.gender is not None:
-            user.gender = request.gender
-        return UserSchema.model_validate(user)
+@router.post("/password")
+def change_password(data: ChangePassword, user: CurrentUser, db: Database) -> dict[str, str]:
+    if not passwords.verify(data.old, user.password_hash):
+        raise api_error(400, "bad_credentials", "原密码不正确")
+    changed = db.execute(
+        update(User)
+        .where(User.id == user.id, User.token_version == user.token_version)
+        .values(password_hash=passwords.hash(data.new), token_version=User.token_version + 1)
+    ).rowcount
+    if not changed:
+        raise api_error(409, "password_changed", "密码已变更，请重新登录")
+    db.execute(delete(PasswordReset).where(PasswordReset.user_id == user.id))
+    db.commit()
+    return {"message": "密码已修改，请重新登录"}
 
 
-@router.post("/password", summary="修改登录密码")
-def change_password(request: UpdatePasswordRequest, user: User = Depends(get_user)):
-    """修改登录密码"""
-    with DatabaseManager() as db:
-        user = db.get(User, user.id)
-        if request.old != SecretManager.decrypt(user.password):
-            raise APIException(APICode.INVALID_PASSWORD)
-        user.password = SecretManager.encrypt(request.new)
-        return {"message": "密码修改成功"}
+@router.get("/preferences")
+def preferences(user: CurrentUser) -> Preferences:
+    return Preferences.model_validate(user.preferences)
 
 
-# endregion
+@router.put("/preferences")
+def update_preferences(data: Preferences, user: CurrentUser, db: Database) -> Preferences:
+    from pydantic import ValidationError
 
-# region 旅游偏好管理接口
-
-
-@router.get("/preferences", summary="获取用户旅游偏好")
-def get_user_preferences(user: User = Depends(get_user)) -> UserPreferencesSchema:
-    """获取用户旅游偏好设置"""
-    return UserPreferencesSchema.model_validate(user)
-
-
-@router.put("/preferences", summary="更新用户旅游偏好")
-def update_user_preferences(request: UserPreferencesSchema, user: User = Depends(get_user)) -> UserPreferencesSchema:
-    """更新用户旅游偏好设置"""
-    with DatabaseManager() as db:
-        user = db.get(User, user.id)
-        # 只更新提供的字段
-        if request.budget_min is not None:
-            user.budget_min = request.budget_min
-        if request.budget_max is not None:
-            user.budget_max = request.budget_max
-        if request.budget_flexibility is not None:
-            user.budget_flexibility = request.budget_flexibility
-        if request.preferred_transport_modes is not None:
-            user.preferred_transport_modes = request.preferred_transport_modes
-        if request.accommodation_level is not None:
-            user.accommodation_level = request.accommodation_level
-        if request.group_travel_preference is not None:
-            user.group_travel_preference = request.group_travel_preference
-        if request.activity_preferences is not None:
-            user.activity_preferences = request.activity_preferences
-        if request.attraction_categories is not None:
-            user.attraction_categories = request.attraction_categories
-        if request.travel_style is not None:
-            user.travel_style = request.travel_style
-        if request.dietary_restrictions is not None:
-            user.dietary_restrictions = request.dietary_restrictions
-        if request.display_language is not None:
-            user.display_language = request.display_language
-        if request.custom_preferences is not None:
-            user.custom_preferences = request.custom_preferences
-        # 标记用户已配置过偏好设置
-        user.preferences_configured = True
-        return UserPreferencesSchema.model_validate(user)
+    try:
+        merged = Preferences.model_validate(user.preferences | data.model_dump(exclude_unset=True))
+    except ValidationError:
+        raise api_error(422, "invalid_preferences", "最低预算不能高于最高预算") from None
+    user.preferences = merged.model_dump(exclude_none=True)
+    user.preferences_configured = True
+    db.commit()
+    return merged
 
 
-# endregion
+@router.get("/captcha")
+def get_captcha(
+    username: Annotated[str, Query(min_length=1, max_length=254)],
+    request: Request,
+    db: Database,
+) -> dict[str, str]:
+    settings = request.app.state.settings
+    if not settings.smtp_host:
+        raise api_error(503, "reset_unavailable", "密码重置邮件服务尚未配置")
+    user = find_user(db, username.strip())
+    if user and user.email:
+        reset.issue_code(db, settings, user)
+    return {"message": "如果账号已绑定邮箱，验证码将发送至该邮箱"}
+
+
+@router.post("/reset-password")
+def reset_password(data: ResetPassword, request: Request, db: Database) -> LoginResponse:
+    user = find_user(db, data.username)
+    if user is None:
+        raise api_error(400, "invalid_captcha", "验证码无效或已过期")
+    settings = request.app.state.settings
+    reset.consume_code(db, settings, user.id, data.captcha)
+    user.password_hash = passwords.hash(data.password)
+    user.token_version += 1
+    db.commit()
+    return login_response(user, settings)

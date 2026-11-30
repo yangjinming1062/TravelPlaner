@@ -1,19 +1,10 @@
-# region Web框架
-fastapi==0.115.8
-uvicorn==0.34.0
-pydantic==2.10.6
-python-multipart==0.0.20
-# endregion
-
-python-jose>=3.3.0
-cryptography==42.0.5
-alembic==1.13.1
-SQLAlchemy==2.0.39
-psycopg[binary]==3.2.9
-langchain==0.3.27
-langchain_openai==0.3.28
-langchain-community==0.3.31
-jsonschema==4.25.1
-aiohttp==3.12.15
-requests==2.32.5
-pyyaml==6.0.2
+alembic>=1.14,<2
+fastapi>=0.115,<1
+httpx>=0.28,<1
+psycopg[binary]>=3.2,<4
+pwdlib[argon2]>=0.2,<1
+pydantic>=2.10,<3
+PyJWT>=2.10,<3
+PyYAML>=6.0.2,<7
+SQLAlchemy>=2.0.39,<2.1
+uvicorn>=0.34,<1

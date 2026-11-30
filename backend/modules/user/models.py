@@ -1,28 +1,33 @@
-from common.model import *
-from sqlalchemy import Boolean
-from sqlalchemy.orm import Mapped
-from sqlalchemy.orm import mapped_column
-from utils import generate_key
+from datetime import datetime
+from uuid import uuid4
 
-from .enums import *
+from sqlalchemy import JSON, DateTime, ForeignKey, String
+from sqlalchemy.orm import Mapped, mapped_column
+
+from backend.common.model import ModelBase, utc_now
 
 
-class User(ModelBase, ModelTimeColumns, PlanningPreferenceColumns):
-    """
-    用户信息 - 包含基本信息和旅游偏好设置
-    """
+class User(ModelBase):
+    __tablename__ = "users"
 
-    __tablename__ = "user"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    username: Mapped[str] = mapped_column(String(128), unique=True)
+    email: Mapped[str | None] = mapped_column(String(254), unique=True)
+    phone: Mapped[str] = mapped_column(String(32), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(256))
+    token_version: Mapped[int] = mapped_column(default=0)
+    nickname: Mapped[str] = mapped_column(String(128), default="")
+    gender: Mapped[str] = mapped_column(String(32), default="unknown")
+    preferences: Mapped[dict] = mapped_column(JSON(), default=dict)
+    preferences_configured: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
-    id: Mapped[str] = mapped_column(primary_key=True, default=generate_key)
-    email: Mapped[str] = mapped_column(String(128), default="")
-    phone: Mapped[str] = mapped_column(String(16))
-    username: Mapped[str] = mapped_column(String(128))
-    password: Mapped[str] = mapped_column(String(256))
-    status: Mapped[UserStatusEnum] = mapped_column(default=UserStatusEnum.ACTIVE)
-    # 个人基本信息
-    nickname: Mapped[str] = mapped_column(String(256), default="", comment="昵称")
-    gender: Mapped[str] = mapped_column(String(16), default="unknown", comment="性别：male, female, unknown")
-    # 用户特有的偏好设置
-    display_language: Mapped[str] = mapped_column(String(16), default="chinese", comment="规划结果展示语言")
-    preferences_configured: Mapped[bool] = mapped_column(Boolean, default=False, comment="是否已配置过偏好设置")
+
+class PasswordReset(ModelBase):
+    __tablename__ = "password_resets"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    digest: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    attempts_left: Mapped[int]

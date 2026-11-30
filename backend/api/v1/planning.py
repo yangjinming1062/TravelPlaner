@@ -1,412 +1,263 @@
-from common.api import *
-from fastapi import BackgroundTasks
-from fastapi import Query
-from modules.planning import *
-from modules.user import User
-from sqlalchemy import func
-from sqlalchemy import literal
-from sqlalchemy import union_all
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Annotated
 
-router = get_router()
+from fastapi import APIRouter, Body, Path, Query, Request
+from pydantic import ValidationError
+from sqlalchemy import delete, func, select, update
 
-# 全局规划类型与模型映射关系
-PLANNING_TYPE_MODEL_MAP = {
-    PlanningTypeEnum.SINGLE: (PlanningSingleTask, PlanningSingleResult),
-    PlanningTypeEnum.ROUTE: (PlanningRouteTask, PlanningRouteResult),
-    PlanningTypeEnum.MULTI: (PlanningMultiTask, PlanningMultiResult),
-    PlanningTypeEnum.SMART: (PlanningSmartTask, PlanningSmartResult),
-}
+from backend.common.api import Database, api_error
+from backend.common.model import in_utc
+from backend.common.schema import PlanningPreferences
+from backend.modules.planning.enums import PlanningType, Status, Transport
+from backend.modules.planning.models import PlanningTask
+from backend.modules.planning.schemas import (
+    FavoriteRequest,
+    MultiRequest,
+    MultiResult,
+    PlanningStats,
+    RouteRequest,
+    RouteResult,
+    SingleRequest,
+    SingleResult,
+    SmartRequest,
+    SmartResult,
+    TaskItem,
+    TaskList,
+    TaskListRequest,
+    TaskStatus,
+    TripRequest,
+)
+from backend.modules.user.auth import CurrentUser
 
-
-# region 通用任务处理函数
-
-
-def create_task_handler(bg_task, planning_type: PlanningTypeEnum, request, user_id):
-    """创建任务的通用处理函数"""
-    task_model, _ = PLANNING_TYPE_MODEL_MAP[planning_type]
-    with DatabaseManager() as db:
-        item = task_model(**request.model_dump(), user_id=user_id)
-        db.add(item)
-        db.commit()
-        item_id = item.id
-    add_planning_tasks(bg_task, planning_type, item_id)
-    return item_id
-
-
-def delete_tasks_handler(planning_type: PlanningTypeEnum, task_ids, user_id):
-    """删除任务的通用处理函数"""
-    task_model, result_model = PLANNING_TYPE_MODEL_MAP[planning_type]
-    with DatabaseManager() as db:
-        db.query(result_model).filter(result_model.task_id.in_(task_ids)).delete(synchronize_session=False)
-        db.query(task_model).filter(task_model.id.in_(task_ids), task_model.user_id == user_id).delete(synchronize_session=False)
+router = APIRouter(prefix="/planning", tags=["旅行规划"])
+TaskID = Annotated[int, Path(gt=0, le=2_147_483_647)]
+ListBody = Annotated[TaskListRequest | None, Body()]
 
 
-def get_task_result_handler(planning_type: PlanningTypeEnum, result_schema, task_id, user_id):
-    """获取任务结果的通用处理函数"""
-    task_model, result_model = PLANNING_TYPE_MODEL_MAP[planning_type]
-    with DatabaseManager() as db:
-        # 检查任务状态
-        task = db.query(task_model).filter(task_model.id == task_id, task_model.user_id == user_id).first()
-        if not task:
-            raise APIException(APICode.NOT_FOUND, "任务不存在")
-
-        if task.status == "pending":
-            raise APIException(APICode.QUERY, "任务尚未开始处理")
-        elif task.status == "processing":
-            raise APIException(APICode.QUERY, "任务正在处理中，请稍后再试")
-        elif task.status == "failed":
-            raise APIException(APICode.QUERY, "任务处理失败")
-
-        result = db.query(result_model).filter(result_model.task_id == task_id).first()
-        if not result:
-            raise APIException(APICode.NOT_FOUND, "规划结果不存在")
-        db.expunge(result)
-    return result_schema.model_validate(result)
-
-
-# endregion
-
-# region API: 单一目的地规划
-
-
-@router.post("/single-tasks", status_code=201, summary="新增单一目的地规划")
-async def create_single_plan(request: PlanningSingleTaskSchema, bg_task: BackgroundTasks, user: User = Depends(get_user)) -> int:
-    return create_task_handler(bg_task, PlanningTypeEnum.SINGLE, request, user.id)
-
-
-@router.delete("/single-tasks", status_code=204, summary="删除单一目的地规划")
-async def delete_single_plans(request: list[int] = Query(), user: User = Depends(get_user)):
-    delete_tasks_handler(PlanningTypeEnum.SINGLE, request, user.id)
-
-
-@router.get("/single-tasks/{task_id}/result", summary="获取单一目的地规划结果")
-async def get_single_plan_result(task_id: int, user: User = Depends(get_user)) -> PlanningSingleResultSchema:
-    return get_task_result_handler(PlanningTypeEnum.SINGLE, PlanningSingleResultSchema, task_id, user.id)
-
-
-# endregion
-
-# region API: 沿途游玩规划
-
-
-@router.post("/route-tasks", status_code=201, summary="新增沿途游玩规划")
-async def create_route_plan(request: PlanningRouteTaskSchema, bg_task: BackgroundTasks, user: User = Depends(get_user)) -> int:
-    return create_task_handler(bg_task, PlanningTypeEnum.ROUTE, request, user.id)
-
-
-@router.delete("/route-tasks", status_code=204, summary="删除沿途游玩规划")
-async def delete_route_plans(request: list[int] = Query(), user: User = Depends(get_user)):
-    delete_tasks_handler(PlanningTypeEnum.ROUTE, request, user.id)
-
-
-@router.get("/route-tasks/{task_id}/result", summary="获取沿途游玩规划结果")
-async def get_route_plan_result(task_id: int, user: User = Depends(get_user)) -> PlanningRouteResultSchema:
-    return get_task_result_handler(PlanningTypeEnum.ROUTE, PlanningRouteResultSchema, task_id, user.id)
-
-
-# endregion
-
-# region API: 多节点规划
-
-
-@router.post("/multi-tasks", status_code=201, summary="新增多节点规划")
-async def create_multi_plan(request: PlanningMultiTaskSchema, bg_task: BackgroundTasks, user: User = Depends(get_user)) -> int:
-    return create_task_handler(bg_task, PlanningTypeEnum.MULTI, request, user.id)
-
-
-@router.delete("/multi-tasks", status_code=204, summary="删除多节点规划")
-async def delete_multi_node_plans(request: list[int] = Query(), user: User = Depends(get_user)):
-    delete_tasks_handler(PlanningTypeEnum.MULTI, request, user.id)
-
-
-@router.get("/multi-tasks/{task_id}/result", summary="获取多节点规划结果")
-async def get_multi_plan_result(task_id: int, user: User = Depends(get_user)) -> PlanningMultiResultSchema:
-    return get_task_result_handler(PlanningTypeEnum.MULTI, PlanningMultiResultSchema, task_id, user.id)
-
-
-# endregion
-
-# region API: 智能推荐规划
-
-
-@router.post("/smart-tasks", status_code=201, summary="新增智能推荐规划")
-async def create_smart_plan(request: PlanningSmartTaskSchema, bg_task: BackgroundTasks, user: User = Depends(get_user)) -> int:
-    return create_task_handler(bg_task, PlanningTypeEnum.SMART, request, user.id)
-
-
-@router.delete("/smart-tasks", status_code=204, summary="删除智能推荐规划")
-async def delete_smart_plans(request: list[int] = Query(), user: User = Depends(get_user)):
-    delete_tasks_handler(PlanningTypeEnum.SMART, request, user.id)
-
-
-@router.get("/smart-tasks/{task_id}/result", summary="获取智能推荐规划结果")
-async def get_smart_plan_result(task_id: int, user: User = Depends(get_user)) -> PlanningSmartResultSchema:
-    return get_task_result_handler(PlanningTypeEnum.SMART, PlanningSmartResultSchema, task_id, user.id)
-
-
-# endregion
-
-# region API: 通用规划操作
-
-
-@router.get("/tasks/{task_type}/{task_id}/status", summary="获取规划任务状态")
-async def get_plan_task_status(task_type: PlanningTypeEnum, task_id: int, user: User = Depends(get_user)) -> PlanTaskStatusResponse:
-    task_model, result_model = PLANNING_TYPE_MODEL_MAP.get(task_type)
-    with DatabaseManager() as db:
-        task = db.query(task_model).filter(task_model.id == task_id, task_model.user_id == user.id).first()
-        if not task:
-            raise APIException(APICode.NOT_FOUND, "任务不存在")
-        result = db.query(result_model).filter(result_model.task_id == task_id).first()
-        has_result = result is not None
-        return PlanTaskStatusResponse(
-            task_id=task_id,
-            task_type=task_type.value,
-            status=task.status,
-            has_result=has_result,
-            title=task.title,
-            created_at=task.created_at.isoformat(),
+def submit(kind: PlanningType, data: TripRequest, request: Request, user: CurrentUser, db: Database) -> int:
+    if not request.app.state.settings.planning_configured:
+        raise api_error(503, "planning_not_configured", "请先配置高德地图、Serper 和规划模型。")
+    raw = data.model_dump(exclude_unset=True)
+    preferences = {
+        key: value for key, value in user.preferences.items() if key in PlanningPreferences.model_fields
+    }
+    raw = preferences | raw
+    if not raw.get("transport_mode"):
+        raw["transport_mode"] = next(
+            (value for value in raw.get("preferred_transport_modes") or [] if value in Transport),
+            None,
         )
+    if raw["transport_mode"] is None:
+        raise api_error(422, "missing_transport", "请填写主要交通方式，或在旅行偏好内设置支持的交通方式。")
+
+    target = getattr(data, "target", "") or (
+        data.nodes_schedule[-1].location if isinstance(data, MultiRequest) else ""
+    )
+    if not data.title:
+        name = f"{data.source}至{target}" if target else f"从{data.source}出发的智能推荐"
+        raw["title"] = name[:128]
+    raw["group_size"] = data.group_size or 1
+    try:
+        trip = type(data).model_validate(raw)
+    except ValidationError:
+        raise api_error(422, "invalid_preferences", "本次设置与账户旅行偏好合并后的预算范围无效。") from None
+    task = PlanningTask(
+        user_id=user.id,
+        planning_type=kind,
+        title=trip.title,
+        source=trip.source,
+        departure_date=trip.departure_date,
+        return_date=trip.return_date,
+        target=target,
+        group_size=trip.group_size,
+        transport_mode=trip.transport_mode,
+        request_data=trip.model_dump(mode="json"),
+    )
+    db.add(task)
+    db.commit()
+    return task.id
 
 
-@router.patch("/tasks/{task_type}/{task_id}/favorite", status_code=204, summary="更新规划收藏状态")
-async def update_plan_favorite(task_type: PlanningTypeEnum, task_id: int, request: PlanningResultFavoriteRequest, user: User = Depends(get_user)):
-    task_model, result_model = PLANNING_TYPE_MODEL_MAP.get(task_type)
-    with DatabaseManager() as db:
-        # 首先验证任务是否属于当前用户
-        task = db.query(task_model).filter(task_model.id == task_id, task_model.user_id == user.id).first()
-        if not task:
-            raise APIException(APICode.NOT_FOUND, "任务不存在")
-        # 查询对应的结果记录
-        result = db.query(result_model).filter(result_model.task_id == task_id).first()
-        if not result:
-            raise APIException(APICode.NOT_FOUND, "规划结果不存在")
-        # 更新收藏状态
-        if request.is_favorite is not None:
-            result.is_favorite = request.is_favorite
-
-
-@router.get("/stats", summary="获取用户规划统计")
-async def get_planning_stats(user: User = Depends(get_user)) -> PlanningStatsResponse:
-    with DatabaseManager() as db:
-        total_plans = 0
-        favorited_plans = 0
-        mode_distribution = {}
-        for planning_type, (task_model, result_model) in PLANNING_TYPE_MODEL_MAP.items():
-            # 统计任务总数
-            task_count = db.query(task_model).filter(task_model.user_id == user.id).count()
-            total_plans += task_count
-            mode_distribution[planning_type.value] = task_count
-            # 统计收藏数
-            fav_count = (
-                db.query(result_model)
-                .filter(
-                    result_model.is_favorite == True,
-                    result_model.task_id.in_(db.query(task_model.id).filter(task_model.user_id == user.id)),
-                )
-                .count()
-            )
-            favorited_plans += fav_count
-        return PlanningStatsResponse(
-            total_plans=total_plans,
-            favorited_plans=favorited_plans,
-            mode_distribution=mode_distribution,
+def lookup(task_type: PlanningType, task_id: int, user: CurrentUser, db: Database) -> PlanningTask:
+    task = db.scalar(
+        select(PlanningTask).where(
+            PlanningTask.id == task_id,
+            PlanningTask.planning_type == task_type,
+            PlanningTask.user_id == user.id,
         )
+    )
+    if task is None:
+        raise api_error(404, "task_not_found", "规划任务不存在。")
+    return task
 
 
-def _build_single_plan_query(user_id: str):
-    """构建单一目的地规划查询"""
-    return (
-        select(
-            PlanningSingleTask.id,
-            PlanningSingleTask.title,
-            PlanningSingleTask.source,
-            PlanningSingleTask.target.label("target"),
-            PlanningSingleTask.departure_date,
-            PlanningSingleTask.return_date,
-            PlanningSingleTask.group_size,
-            PlanningSingleTask.transport_mode,
-            PlanningSingleTask.status,
-            PlanningSingleTask.created_at,
-            literal("single").label("planning_type"),
-            func.coalesce(PlanningSingleResult.is_favorite, False).label("is_favorite"),
-        )
-        .outerjoin(PlanningSingleResult, PlanningSingleTask.id == PlanningSingleResult.task_id)
-        .where(PlanningSingleTask.user_id == user_id)
+def finished(task_type: PlanningType, task_id: int, user: CurrentUser, db: Database) -> dict:
+    task = lookup(task_type, task_id, user, db)
+    if task.status == Status.FAILED:
+        raise api_error(409, task.error_code or "planning_failed", task.error or "规划任务失败。")
+    if task.status != Status.COMPLETED or task.result is None:
+        raise api_error(409, "task_pending", "规划结果仍在生成中。")
+    return {**task.result, "id": task.id, "is_favorite": task.is_favorite}
+
+
+@router.post("/single-tasks", status_code=201)
+def create_single(data: SingleRequest, request: Request, user: CurrentUser, db: Database) -> int:
+    return submit(PlanningType.SINGLE, data, request, user, db)
+
+
+@router.post("/route-tasks", status_code=201)
+def create_route(data: RouteRequest, request: Request, user: CurrentUser, db: Database) -> int:
+    return submit(PlanningType.ROUTE, data, request, user, db)
+
+
+@router.post("/multi-tasks", status_code=201)
+def create_multi(data: MultiRequest, request: Request, user: CurrentUser, db: Database) -> int:
+    return submit(PlanningType.MULTI, data, request, user, db)
+
+
+@router.post("/smart-tasks", status_code=201)
+def create_smart(data: SmartRequest, request: Request, user: CurrentUser, db: Database) -> int:
+    return submit(PlanningType.SMART, data, request, user, db)
+
+
+@router.get("/single-tasks/{task_id}/result")
+def single_result(task_id: TaskID, user: CurrentUser, db: Database) -> SingleResult:
+    return SingleResult.model_validate(finished(PlanningType.SINGLE, task_id, user, db))
+
+
+@router.get("/route-tasks/{task_id}/result")
+def route_result(task_id: TaskID, user: CurrentUser, db: Database) -> RouteResult:
+    return RouteResult.model_validate(finished(PlanningType.ROUTE, task_id, user, db))
+
+
+@router.get("/multi-tasks/{task_id}/result")
+def multi_result(task_id: TaskID, user: CurrentUser, db: Database) -> MultiResult:
+    return MultiResult.model_validate(finished(PlanningType.MULTI, task_id, user, db))
+
+
+@router.get("/smart-tasks/{task_id}/result")
+def smart_result(task_id: TaskID, user: CurrentUser, db: Database) -> SmartResult:
+    return SmartResult.model_validate(finished(PlanningType.SMART, task_id, user, db))
+
+
+@router.get("/tasks/{task_type}/{task_id}/status")
+def status(task_type: PlanningType, task_id: TaskID, user: CurrentUser, db: Database) -> TaskStatus:
+    task = lookup(task_type, task_id, user, db)
+    return TaskStatus(
+        task_id=task.id,
+        task_type=task_type,
+        status=task.status,
+        has_result=task.status == Status.COMPLETED and task.result is not None,
+        title=task.title,
+        created_at=in_utc(task.created_at),
+        error_code=task.error_code,
+        error=task.error,
     )
 
 
-def _build_route_plan_query(user_id: str):
-    """构建沿途游玩规划查询"""
-    return (
-        select(
-            PlanningRouteTask.id,
-            PlanningRouteTask.title,
-            PlanningRouteTask.source,
-            PlanningRouteTask.target.label("target"),
-            PlanningRouteTask.departure_date,
-            PlanningRouteTask.return_date,
-            PlanningRouteTask.group_size,
-            PlanningRouteTask.transport_mode,
-            PlanningRouteTask.status,
-            PlanningRouteTask.created_at,
-            literal("route").label("planning_type"),
-            func.coalesce(PlanningRouteResult.is_favorite, False).label("is_favorite"),
+@router.patch("/tasks/{task_type}/{task_id}/favorite", status_code=204)
+def set_favorite(
+    task_type: PlanningType, task_id: TaskID, data: FavoriteRequest, user: CurrentUser, db: Database
+) -> None:
+    changed = db.execute(
+        update(PlanningTask)
+        .where(
+            PlanningTask.id == task_id,
+            PlanningTask.user_id == user.id,
+            PlanningTask.planning_type == task_type,
+            PlanningTask.status == Status.COMPLETED,
         )
-        .outerjoin(PlanningRouteResult, PlanningRouteTask.id == PlanningRouteResult.task_id)
-        .where(PlanningRouteTask.user_id == user_id)
-    )
+        .values(is_favorite=data.is_favorite)
+    ).rowcount
+    if not changed:
+        lookup(task_type, task_id, user, db)
+        raise api_error(409, "task_pending", "规划完成后可以收藏。")
+    db.commit()
 
 
-def _build_multi_plan_query(user_id: str):
-    """构建多节点规划查询"""
-    return (
-        select(
-            PlanningMultiTask.id,
-            PlanningMultiTask.title,
-            PlanningMultiTask.source,
-            literal("").label("target"),  # 多节点没有单一目标
-            PlanningMultiTask.departure_date,
-            PlanningMultiTask.return_date,
-            PlanningMultiTask.group_size,
-            PlanningMultiTask.transport_mode,
-            PlanningMultiTask.status,
-            PlanningMultiTask.created_at,
-            literal("multi").label("planning_type"),
-            func.coalesce(PlanningMultiResult.is_favorite, False).label("is_favorite"),
+@router.delete("/{task_type}-tasks", status_code=204)
+def delete_tasks(
+    task_type: PlanningType,
+    user: CurrentUser,
+    db: Database,
+    ids: Annotated[list[int] | None, Query(alias="taskIds", max_length=1000)] = None,
+    bracket_ids: Annotated[list[int] | None, Query(alias="taskIds[]", max_length=1000)] = None,
+) -> None:
+    requested = {*ids} if ids else set()
+    requested.update(bracket_ids or [])
+    if not requested or any(not 1 <= task_id <= 2_147_483_647 for task_id in requested):
+        raise api_error(422, "invalid_task_ids", "请填写有效的规划任务编号。")
+    db.execute(
+        delete(PlanningTask).where(
+            PlanningTask.id.in_(requested),
+            PlanningTask.user_id == user.id,
+            PlanningTask.planning_type == task_type,
         )
-        .outerjoin(PlanningMultiResult, PlanningMultiTask.id == PlanningMultiResult.task_id)
-        .where(PlanningMultiTask.user_id == user_id)
     )
+    db.commit()
 
 
-def _build_smart_plan_query(user_id: str):
-    """构建智能推荐规划查询"""
-    return (
-        select(
-            PlanningSmartTask.id,
-            PlanningSmartTask.title,
-            PlanningSmartTask.source,
-            func.coalesce(PlanningSmartResult.destination, "AI推荐").label("target"),
-            PlanningSmartTask.departure_date,
-            PlanningSmartTask.return_date,
-            PlanningSmartTask.group_size,
-            PlanningSmartTask.transport_mode,
-            PlanningSmartTask.status,
-            PlanningSmartTask.created_at,
-            literal("smart").label("planning_type"),
-            func.coalesce(PlanningSmartResult.is_favorite, False).label("is_favorite"),
-        )
-        .outerjoin(PlanningSmartResult, PlanningSmartTask.id == PlanningSmartResult.task_id)
-        .where(PlanningSmartTask.user_id == user_id)
-    )
-
-
-def _apply_query_filters(stmt, subquery_or_columns, query_params):
-    """应用查询过滤条件"""
-    if not query_params:
-        return stmt
-
-    query_dict = query_params.model_dump(exclude_none=True)
-    if not query_dict:
-        return stmt
-
-    filter_conditions = []
-
-    # 根据传入的是subquery还是直接的columns来选择访问方式
-    if hasattr(subquery_or_columns, "c"):
-        # 这是一个subquery
-        columns = subquery_or_columns.c
-    else:
-        # 这是一个直接的column集合（用于单表查询）
-        columns = subquery_or_columns
-
-    for field, value in query_dict.items():
-        if field == "title" and value:
-            filter_conditions.append(columns.title.like(f"%{value}%"))
-        elif field == "source" and value:
-            filter_conditions.append(columns.source.like(f"%{value}%"))
-        elif field == "target" and value:
-            filter_conditions.append(columns.target.like(f"%{value}%"))
-        elif field == "planning_type" and value:
-            # 对于单表查询，planning_type过滤会在查询选择阶段处理
-            if hasattr(columns, "planning_type"):
-                filter_conditions.append(columns.planning_type == value.value)
-        elif field == "status" and value:
-            if isinstance(value, list):
-                filter_conditions.append(columns.status.in_(value))
+def list_tasks(
+    data: TaskListRequest, user: CurrentUser, db: Database, task_type: PlanningType | None = None
+) -> TaskList:
+    conditions = [PlanningTask.user_id == user.id]
+    if task_type:
+        conditions.append(PlanningTask.planning_type == task_type)
+    if data.query:
+        for key, value in data.query.model_dump(exclude_none=True).items():
+            column = getattr(PlanningTask, key)
+            if key in {"title", "source", "target"}:
+                conditions.append(column.contains(value, autoescape=True))
+            elif key == "created_at":
+                conditions.append(column >= datetime.combine(value, time.min, UTC))
+                if value != date.max:
+                    conditions.append(column < datetime.combine(value + timedelta(days=1), time.min, UTC))
             else:
-                filter_conditions.append(columns.status == value)
-
-    if filter_conditions:
-        stmt = stmt.where(*filter_conditions)
-
-    return stmt
-
-
-def _apply_sorting(stmt, subquery_or_columns, sort_fields):
-    """应用排序"""
-    # 根据传入的是subquery还是直接的columns来选择访问方式
-    if hasattr(subquery_or_columns, "c"):
-        columns = subquery_or_columns.c
-    else:
-        columns = subquery_or_columns
-
-    if sort_fields:
-        for sort_field in sort_fields:
-            if sort_field.startswith("-"):
-                field_name = sort_field[1:]
-                if hasattr(columns, field_name):
-                    stmt = stmt.order_by(getattr(columns, field_name).desc())
-            else:
-                if hasattr(columns, sort_field):
-                    stmt = stmt.order_by(getattr(columns, sort_field))
-    else:
-        # 默认按创建时间倒序
-        stmt = stmt.order_by(columns.created_at.desc())
-
-    return stmt
+                conditions.append(column == value)
+    total = db.scalar(select(func.count()).select_from(PlanningTask).where(*conditions))
+    stmt = select(PlanningTask).where(*conditions)
+    for field in data.sort or ["-created_at"]:
+        column = getattr(PlanningTask, field.removeprefix("-"))
+        stmt = stmt.order_by(column.desc() if field.startswith("-") else column.asc())
+    stmt = stmt.order_by(PlanningTask.id.desc()).offset(data.page * data.size).limit(data.size)
+    rows = [
+        TaskItem.model_validate(task).model_copy(update={"created_at": in_utc(task.created_at)})
+        for task in db.scalars(stmt)
+    ]
+    return TaskList(total=total, data=rows)
 
 
-@router.post("/tasks/list", summary="获取所有类型规划的统一列表")
-async def get_all_plans(request: PlanningTaskUnifiedListRequest, user: User = Depends(get_user)) -> PlanningTaskUnifiedListResponse:
-    """
-    智能查询规划列表：
-    - 如果指定了planning_type，只查询对应类型的表（高效）
-    - 如果未指定planning_type，使用UNION查询所有类型
-    """
-    # 检查是否指定了具体的规划类型
-    planning_type = request.query.planning_type if request.query else None
-
-    if planning_type:
-        # 单表查询优化：只查询指定类型的数据
-        if planning_type == PlanningTypeEnum.SINGLE:
-            base_query = _build_single_plan_query(user.id)
-        elif planning_type == PlanningTypeEnum.ROUTE:
-            base_query = _build_route_plan_query(user.id)
-        elif planning_type == PlanningTypeEnum.MULTI:
-            base_query = _build_multi_plan_query(user.id)
-        elif planning_type == PlanningTypeEnum.SMART:
-            base_query = _build_smart_plan_query(user.id)
-        else:
-            raise APIException(APICode.UN_SUPPORT, f"不支持的规划类型: {planning_type}")
-        final_stmt = _apply_query_filters(base_query, base_query.selected_columns, request.query)
-        final_stmt = _apply_sorting(final_stmt, base_query.selected_columns, request.sort)
-        return paginate_query(final_stmt, request, PlanningTaskUnifiedListResponse, base_query.selected_columns[0])
-
-    else:
-        # UNION查询：查询所有类型的数据
-        single_subquery = _build_single_plan_query(user.id)
-        route_subquery = _build_route_plan_query(user.id)
-        multi_subquery = _build_multi_plan_query(user.id)
-        smart_subquery = _build_smart_plan_query(user.id)
-        # 使用UNION ALL合并所有查询
-        union_query = union_all(single_subquery, route_subquery, multi_subquery, smart_subquery)
-        # 创建子查询
-        subquery = union_query.subquery("unified_plans")
-        final_stmt = select(subquery)
-        final_stmt = _apply_query_filters(final_stmt, subquery, request.query)
-        final_stmt = _apply_sorting(final_stmt, subquery, request.sort)
-        return paginate_query(final_stmt, request, PlanningTaskUnifiedListResponse, subquery.c.id)
+@router.post("/tasks/list")
+def unified_list(user: CurrentUser, db: Database, data: ListBody = None) -> TaskList:
+    return list_tasks(data or TaskListRequest(), user, db)
 
 
-# endregion
+@router.post("/{task_type}-tasks/list")
+def mode_list(
+    task_type: PlanningType,
+    user: CurrentUser,
+    db: Database,
+    data: ListBody = None,
+) -> TaskList:
+    return list_tasks(data or TaskListRequest(), user, db, task_type)
+
+
+@router.get("/stats")
+def stats(user: CurrentUser, db: Database) -> PlanningStats:
+    grouped = db.execute(
+        select(
+            PlanningTask.planning_type,
+            func.count(),
+            func.count().filter(PlanningTask.is_favorite.is_(True)),
+        )
+        .where(PlanningTask.user_id == user.id)
+        .group_by(PlanningTask.planning_type)
+    )
+    distribution = dict.fromkeys(PlanningType, 0)
+    favorites = 0
+    for mode, count, favorite_count in grouped:
+        distribution[PlanningType(mode)] = count
+        favorites += favorite_count
+    return PlanningStats(
+        total_plans=sum(distribution.values()), favorited_plans=favorites, mode_distribution=distribution
+    )
