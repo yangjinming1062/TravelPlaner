@@ -1,5 +1,5 @@
 # 多阶段构建 - 构建阶段
-FROM node:22-alpine AS builder
+FROM node:24-slim AS builder
 
 WORKDIR /app
 

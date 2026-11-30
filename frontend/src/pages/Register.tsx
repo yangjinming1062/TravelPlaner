@@ -1,187 +1,150 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
+import { useState, type FormEvent } from 'react';
+import { useMutation } from '@tanstack/react-query';
+import { Link, useSearchParams } from 'react-router-dom';
+import { register } from '@/api/user';
+import AuthFrame from '@/components/auth/AuthFrame';
+import { ErrorNotice } from '@/components/shared/RequestFeedback';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { UserPlus, ArrowLeft } from 'lucide-react';
-import { useToast } from '@/hooks/use-toast';
-import { useRegister } from '@/hooks/use-api';
+import {
+  emailPattern,
+  phonePattern,
+  validNewPassword,
+} from '@/lib/account-form';
+import { loginPath, safeNext, setToken } from '@/lib/auth';
 
-const RegisterPage: React.FC = () => {
-  const navigate = useNavigate();
-  const { toast } = useToast();
-  const { mutate: register, isPending } = useRegister();
-
-  const [formData, setFormData] = useState({
+export default function Register() {
+  const [params] = useSearchParams();
+  const next = safeNext(params.get('next'));
+  const [form, setForm] = useState({
     username: '',
-    email: '',
     phone: '',
+    email: '',
     password: '',
-    confirmPassword: '',
+    confirm: '',
   });
+  const [error, setError] = useState('');
+  const registration = useMutation({ mutationFn: register });
 
-  const handleRegister = () => {
-    // 表单验证
-    if (!formData.username || !formData.phone || !formData.password) {
-      toast({
-        title: '信息不完整',
-        description: '请填写所有必填字段',
-        variant: 'destructive',
-      });
-      return;
-    }
-
-    if (formData.password !== formData.confirmPassword) {
-      toast({
-        title: '密码不匹配',
-        description: '两次输入的密码不一致',
-        variant: 'destructive',
-      });
-      return;
-    }
-
-    if (formData.password.length < 6) {
-      toast({
-        title: '密码过短',
-        description: '密码至少需要6位字符',
-        variant: 'destructive',
-      });
-      return;
-    }
-
-    register(
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (registration.isPending) return;
+    const username = form.username.trim();
+    const phone = form.phone.trim();
+    const email = form.email.trim();
+    if (!username) return setError('请输入用户名。');
+    if (!phonePattern.test(phone))
+      return setError('请输入有效手机号，可填写国际区号。');
+    if (email && !emailPattern.test(email)) return setError('请输入有效邮箱。');
+    if (!validNewPassword(form.password))
+      return setError('密码长度须为 6 至 256 个字符。');
+    if (form.password !== form.confirm)
+      return setError('两次输入的密码不一致。');
+    setError('');
+    registration.mutate(
+      { username, phone, email: email || undefined, password: form.password },
       {
-        username: formData.username,
-        password: formData.password,
-        phone: formData.phone,
-        email: formData.email || undefined,
-      },
-      {
-        onSuccess: () => {
-          toast({
-            title: '注册成功',
-            description: '欢迎加入智能旅游规划！',
-          });
-          // 注册成功后跳转到偏好设置页面
-          navigate('/preferences-setup');
-        },
-        onError: (error: any) => {
-          toast({
-            title: '注册失败',
-            description: error.message || '注册过程中出现错误，请稍后重试',
-            variant: 'destructive',
-          });
-        },
+        onSuccess: ({ token }) => setToken(token),
       },
     );
-  };
-
-  const handleBack = () => {
-    navigate('/login');
-  };
+  }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 flex items-center justify-center p-4">
-      <div className="w-full max-w-md">
-        <Card className="shadow-lg">
-          <CardHeader className="text-center">
-            <CardTitle className="text-2xl font-bold text-blue-600">
-              注册账号
-            </CardTitle>
-            <p className="text-gray-600">创建你的专属旅游规划账号</p>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div>
-              <Label htmlFor="username">用户名 *</Label>
-              <Input
-                id="username"
-                placeholder="请输入用户名"
-                value={formData.username}
-                onChange={(e) =>
-                  setFormData((prev) => ({ ...prev, username: e.target.value }))
-                }
-                className="mt-2"
-              />
-            </div>
-
-            <div>
-              <Label htmlFor="phone">手机号 *</Label>
-              <Input
-                id="phone"
-                placeholder="请输入手机号"
-                value={formData.phone}
-                onChange={(e) =>
-                  setFormData((prev) => ({ ...prev, phone: e.target.value }))
-                }
-                className="mt-2"
-              />
-            </div>
-
-            <div>
-              <Label htmlFor="email">邮箱</Label>
-              <Input
-                id="email"
-                type="email"
-                placeholder="请输入邮箱地址（可选）"
-                value={formData.email}
-                onChange={(e) =>
-                  setFormData((prev) => ({ ...prev, email: e.target.value }))
-                }
-                className="mt-2"
-              />
-            </div>
-
-            <div>
-              <Label htmlFor="password">密码 *</Label>
-              <Input
-                id="password"
-                type="password"
-                placeholder="请输入密码（至少6位）"
-                value={formData.password}
-                onChange={(e) =>
-                  setFormData((prev) => ({ ...prev, password: e.target.value }))
-                }
-                className="mt-2"
-              />
-            </div>
-
-            <div>
-              <Label htmlFor="confirmPassword">确认密码 *</Label>
-              <Input
-                id="confirmPassword"
-                type="password"
-                placeholder="请再次输入密码"
-                value={formData.confirmPassword}
-                onChange={(e) =>
-                  setFormData((prev) => ({
-                    ...prev,
-                    confirmPassword: e.target.value,
-                  }))
-                }
-                className="mt-2"
-              />
-            </div>
-
-            <Button
-              onClick={handleRegister}
-              className="w-full"
-              size="lg"
-              disabled={isPending}
-            >
-              <UserPlus className="w-4 h-4 mr-2" />
-              {isPending ? '注册中...' : '注册'}
-            </Button>
-
-            <Button onClick={handleBack} variant="outline" className="w-full">
-              <ArrowLeft className="w-4 h-4 mr-2" />
-              返回登录
-            </Button>
-          </CardContent>
-        </Card>
-      </div>
-    </div>
+    <AuthFrame
+      title="注册账号"
+      description="绑定邮箱后，可以使用邮件验证码重置密码。"
+    >
+      <form noValidate onSubmit={submit} className="space-y-4">
+        <div className="space-y-2">
+          <Label htmlFor="register-name">用户名</Label>
+          <Input
+            id="register-name"
+            maxLength={128}
+            autoComplete="username"
+            required
+            value={form.username}
+            onChange={(event) =>
+              setForm({ ...form, username: event.target.value })
+            }
+          />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="register-phone">手机号</Label>
+          <Input
+            id="register-phone"
+            type="tel"
+            maxLength={23}
+            autoComplete="tel"
+            required
+            value={form.phone}
+            onChange={(event) =>
+              setForm({ ...form, phone: event.target.value })
+            }
+          />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="register-email">邮箱（选填）</Label>
+          <Input
+            id="register-email"
+            type="email"
+            maxLength={254}
+            autoComplete="email"
+            value={form.email}
+            onChange={(event) =>
+              setForm({ ...form, email: event.target.value })
+            }
+          />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="register-password">密码</Label>
+          <Input
+            id="register-password"
+            type="password"
+            maxLength={256}
+            autoComplete="new-password"
+            required
+            placeholder="至少 6 个字符"
+            value={form.password}
+            onChange={(event) =>
+              setForm({ ...form, password: event.target.value })
+            }
+          />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="register-confirm">确认密码</Label>
+          <Input
+            id="register-confirm"
+            type="password"
+            maxLength={256}
+            autoComplete="new-password"
+            required
+            value={form.confirm}
+            onChange={(event) =>
+              setForm({ ...form, confirm: event.target.value })
+            }
+          />
+        </div>
+        {(error || registration.isError) && (
+          <ErrorNotice>{error || registration.error?.message}</ErrorNotice>
+        )}
+        <Button
+          type="submit"
+          className="w-full"
+          disabled={registration.isPending}
+        >
+          {registration.isPending ? '注册中…' : '注册'}
+        </Button>
+        <p className="text-center text-sm text-muted-foreground">
+          已有账号？{' '}
+          <Link
+            className="font-medium text-primary hover:underline"
+            to={loginPath(next)}
+          >
+            返回登录
+          </Link>
+        </p>
+      </form>
+    </AuthFrame>
   );
-};
-
-export default RegisterPage;
+}

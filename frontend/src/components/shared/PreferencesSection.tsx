@@ -1,8 +1,7 @@
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Label } from '@/components/ui/label';
+import { useId } from 'react';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Slider } from '@/components/ui/slider';
-import { Textarea } from '@/components/ui/textarea';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import {
   Select,
   SelectContent,
@@ -10,319 +9,249 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { Settings2, Star } from 'lucide-react';
+import { Textarea } from '@/components/ui/textarea';
 import {
-  TRANSPORT_MODES,
   ACCOMMODATION_LEVELS,
   ACTIVITY_PREFERENCES,
   ATTRACTION_CATEGORIES,
-  TRAVEL_STYLES,
   BUDGET_PREFERENCES,
   GROUP_TRAVEL_PREFERENCES,
+  TRANSPORT_MODES,
+  TRAVEL_STYLES,
 } from '@/constants/planning';
-import type {
-  TransportMode,
-  AccommodationLevel,
-  ActivityPreference,
-  AttractionCategory,
-  TravelStyle,
-  BudgetPreference,
-  GroupTravelPreference,
-} from '@/constants/planning';
+import type { PreferenceEdits } from '@/lib/planning-form';
 
-interface PreferencesSectionProps {
-  preferences: TravelPreferences;
-  onPreferencesChange: (preferences: TravelPreferences) => void;
-  onTravelTypeChange?: (travelType: GroupTravelPreference) => void;
+type Option<Value> = { value: Value; label: string };
+const EMPTY = 'travelplanner:unset';
+
+export function ChoiceField<Value extends string | number>({
+  label,
+  options,
+  value = [],
+  onChange,
+  max = Infinity,
+  disabled = false,
+}: {
+  label: string;
+  options: readonly Option<Value>[];
+  value?: Value[] | null;
+  onChange: (value: Value[]) => void;
+  max?: number;
+  disabled?: boolean;
+}) {
+  const id = useId();
+  const values = value ?? [];
+  const choices = [
+    ...options,
+    ...values
+      .filter((item) => !options.some((option) => option.value === item))
+      .map((item) => ({
+        value: item,
+        label: String(item),
+      })),
+  ];
+
+  return (
+    <fieldset>
+      <legend className="mb-2 text-sm font-medium">{label}</legend>
+      <div className="flex flex-wrap gap-2">
+        {choices.map(({ value, label }, index) => {
+          const selected = values.includes(value);
+          return (
+            <label
+              key={value}
+              htmlFor={`${id}-${index}`}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-lg border bg-card px-3 py-2 text-sm has-[[data-state=checked]]:border-primary/40 has-[[data-state=checked]]:bg-muted"
+            >
+              <Checkbox
+                id={`${id}-${index}`}
+                checked={selected}
+                disabled={disabled || (!selected && values.length >= max)}
+                onCheckedChange={(checked) =>
+                  onChange(
+                    checked
+                      ? [...values, value]
+                      : values.filter((item) => item !== value),
+                  )
+                }
+              />
+              <span>{label}</span>
+            </label>
+          );
+        })}
+      </div>
+    </fieldset>
+  );
 }
 
-export interface TravelPreferences {
-  transportMethods: TransportMode[];
-  accommodationLevels: AccommodationLevel[];
-  activityTypes: ActivityPreference[];
-  scenicTypes: AttractionCategory[];
-  travelStyle: TravelStyle;
-  budgetType: BudgetPreference;
-  budgetRange?: string;
-  dietaryRestrictions: string;
-  travelType: GroupTravelPreference;
-  specialRequirements: string;
+function PreferenceSelect({
+  label,
+  options,
+  value,
+  onChange,
+  disabled,
+}: {
+  label: string;
+  options: readonly Option<string>[];
+  value?: string | null;
+  onChange: (value: string | null) => void;
+  disabled: boolean;
+}) {
+  const id = useId();
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={id}>{label}</Label>
+      <Select
+        value={value || EMPTY}
+        disabled={disabled}
+        onValueChange={(option) => onChange(option === EMPTY ? null : option)}
+      >
+        <SelectTrigger id={id}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={EMPTY}>无偏好</SelectItem>
+          {value && !options.some((option) => option.value === value) && (
+            <SelectItem value={value}>{value}</SelectItem>
+          )}
+          {options.map(({ value, label }) => (
+            <SelectItem key={value} value={value}>
+              {label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
 }
 
 export default function PreferencesSection({
-  preferences,
-  onPreferencesChange,
-  onTravelTypeChange,
-}: PreferencesSectionProps) {
-  const updatePreferences = (key: keyof TravelPreferences, value: any) => {
-    // eslint-disable-line @typescript-eslint/no-explicit-any
-    onPreferencesChange({ ...preferences, [key]: value });
-
-    // 如果是出行类型变化，通知父组件
-    if (key === 'travelType' && onTravelTypeChange) {
-      onTravelTypeChange(value as GroupTravelPreference);
-    }
-  };
-
-  const toggleArrayItem = (array: string[], item: string) => {
-    if (array.includes(item)) {
-      return array.filter((i) => i !== item);
-    } else {
-      return [...array, item];
-    }
-  };
+  value,
+  onChange,
+  disabled = false,
+}: {
+  value: PreferenceEdits;
+  onChange: (value: PreferenceEdits) => void;
+  disabled?: boolean;
+}) {
+  const id = useId();
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <Settings2 className="w-5 h-5 text-primary" />
-          偏好设置
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-6">
-        {/* 交通方式偏好 */}
-        <div>
-          <Label className="text-base font-medium">偏好交通方式（多选）</Label>
-          <div className="grid grid-cols-2 gap-3 mt-3">
-            {TRANSPORT_MODES.map((option) => (
-              <div key={option.value} className="flex items-center space-x-2">
-                <Checkbox
-                  id={option.value}
-                  checked={preferences.transportMethods.includes(option.value)}
-                  onCheckedChange={(checked) => {
-                    if (checked) {
-                      updatePreferences('transportMethods', [
-                        ...preferences.transportMethods,
-                        option.value,
-                      ]);
-                    } else {
-                      updatePreferences(
-                        'transportMethods',
-                        preferences.transportMethods.filter(
-                          (t) => t !== option.value,
-                        ),
-                      );
-                    }
-                  }}
-                />
-                <Label htmlFor={option.value} className="text-sm">
-                  {option.label}
-                </Label>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* 住宿标准 */}
-        <div>
-          <Label className="text-base font-medium">住宿标准（多选）</Label>
-          <div className="grid grid-cols-2 gap-3 mt-3">
-            {ACCOMMODATION_LEVELS.map((level) => (
-              <div key={level.value} className="flex items-center space-x-2">
-                <Checkbox
-                  id={`accommodation-${level.value}`}
-                  checked={preferences.accommodationLevels.includes(
-                    level.value,
-                  )}
-                  onCheckedChange={(checked) => {
-                    if (checked) {
-                      updatePreferences('accommodationLevels', [
-                        ...preferences.accommodationLevels,
-                        level.value,
-                      ]);
-                    } else {
-                      updatePreferences(
-                        'accommodationLevels',
-                        preferences.accommodationLevels.filter(
-                          (l) => l !== level.value,
-                        ),
-                      );
-                    }
-                  }}
-                />
-                <Label
-                  htmlFor={`accommodation-${level.value}`}
-                  className="text-sm"
-                >
-                  {level.label}
-                </Label>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* 活动类型偏好 */}
-        <div>
-          <Label className="text-base font-medium">活动类型偏好（多选）</Label>
-          <div className="grid grid-cols-2 gap-3 mt-3">
-            {ACTIVITY_PREFERENCES.map((option) => (
-              <div key={option.value} className="flex items-center space-x-2">
-                <Checkbox
-                  id={`activity-${option.value}`}
-                  checked={preferences.activityTypes.includes(option.value)}
-                  onCheckedChange={(checked) => {
-                    if (checked) {
-                      updatePreferences('activityTypes', [
-                        ...preferences.activityTypes,
-                        option.value,
-                      ]);
-                    } else {
-                      updatePreferences(
-                        'activityTypes',
-                        preferences.activityTypes.filter(
-                          (t) => t !== option.value,
-                        ),
-                      );
-                    }
-                  }}
-                />
-                <Label htmlFor={`activity-${option.value}`} className="text-sm">
-                  {option.label}
-                </Label>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* 景点类型偏好 */}
-        <div>
-          <Label className="text-base font-medium">景点类型偏好（多选）</Label>
-          <div className="grid grid-cols-2 gap-3 mt-3">
-            {ATTRACTION_CATEGORIES.map((option) => (
-              <div key={option.value} className="flex items-center space-x-2">
-                <Checkbox
-                  id={`scenic-${option.value}`}
-                  checked={preferences.scenicTypes.includes(option.value)}
-                  onCheckedChange={(checked) => {
-                    if (checked) {
-                      updatePreferences('scenicTypes', [
-                        ...preferences.scenicTypes,
-                        option.value,
-                      ]);
-                    } else {
-                      updatePreferences(
-                        'scenicTypes',
-                        preferences.scenicTypes.filter(
-                          (t) => t !== option.value,
-                        ),
-                      );
-                    }
-                  }}
-                />
-                <Label htmlFor={`scenic-${option.value}`} className="text-sm">
-                  {option.label}
-                </Label>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          {/* 旅游风格 */}
-          <div>
-            <Label htmlFor="travel-style" className="text-base font-medium">
-              旅游风格
-            </Label>
-            <Select
-              value={preferences.travelStyle}
-              onValueChange={(value) => updatePreferences('travelStyle', value)}
-            >
-              <SelectTrigger className="mt-2">
-                <SelectValue placeholder="选择旅游风格" />
-              </SelectTrigger>
-              <SelectContent>
-                {TRAVEL_STYLES.map((style) => (
-                  <SelectItem key={style.value} value={style.value}>
-                    {style.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          {/* 预算偏好 */}
-          <div>
-            <Label htmlFor="budget-type" className="text-base font-medium">
-              预算偏好
-            </Label>
-            <Select
-              value={preferences.budgetType}
-              onValueChange={(value) => updatePreferences('budgetType', value)}
-            >
-              <SelectTrigger className="mt-2">
-                <SelectValue placeholder="选择预算偏好" />
-              </SelectTrigger>
-              <SelectContent>
-                {BUDGET_PREFERENCES.map((budget) => (
-                  <SelectItem key={budget.value} value={budget.value}>
-                    {budget.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-
-        {/* 出行类型 */}
-        <div>
-          <Label htmlFor="travel-type" className="text-base font-medium">
-            出行类型
-          </Label>
-          <Select
-            value={preferences.travelType}
-            onValueChange={(value) => updatePreferences('travelType', value)}
-          >
-            <SelectTrigger className="mt-2">
-              <SelectValue placeholder="选择出行类型" />
-            </SelectTrigger>
-            <SelectContent>
-              {GROUP_TRAVEL_PREFERENCES.map((group) => (
-                <SelectItem key={group.value} value={group.value}>
-                  {group.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-
-        {/* 饮食限制 */}
-        <div>
-          <Label htmlFor="dietary" className="text-base font-medium">
-            饮食限制
-          </Label>
-          <Textarea
-            id="dietary"
-            placeholder="请输入饮食偏好或限制，如：不吃香菜、素食主义等"
-            value={preferences.dietaryRestrictions}
-            onChange={(e) =>
-              updatePreferences('dietaryRestrictions', e.target.value)
-            }
-            className="mt-2"
-            rows={2}
+    <div className="space-y-6">
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="space-y-2">
+          <Label htmlFor={`${id}-budget-min`}>最低预算（元）</Label>
+          <Input
+            id={`${id}-budget-min`}
+            type="number"
+            inputMode="numeric"
+            min={0}
+            max={10_000_000}
+            value={value.budget_min ?? ''}
+            onChange={(event) => onChange({ budget_min: event.target.value })}
           />
         </div>
-
-        {/* 特殊需求 */}
-        <div>
-          <Label
-            htmlFor="special-requirements"
-            className="text-base font-medium"
-          >
-            特殊需求
-          </Label>
-          <Textarea
-            id="special-requirements"
-            placeholder="请输入其他特殊需求或注意事项"
-            value={preferences.specialRequirements}
-            onChange={(e) =>
-              updatePreferences('specialRequirements', e.target.value)
-            }
-            className="mt-2"
-            rows={3}
+        <div className="space-y-2">
+          <Label htmlFor={`${id}-budget-max`}>最高预算（元）</Label>
+          <Input
+            id={`${id}-budget-max`}
+            type="number"
+            inputMode="numeric"
+            min={0}
+            max={10_000_000}
+            value={value.budget_max ?? ''}
+            onChange={(event) => onChange({ budget_max: event.target.value })}
           />
         </div>
-      </CardContent>
-    </Card>
+        <p className="text-sm text-muted-foreground sm:col-span-2">
+          填写的是全体出行者的预算。设置上限后，需要有可核对的费用资料才能生成方案。
+        </p>
+      </div>
+      <ChoiceField
+        label="偏好交通方式"
+        options={TRANSPORT_MODES}
+        value={value.preferred_transport_modes}
+        onChange={(modes) => onChange({ preferred_transport_modes: modes })}
+        max={12}
+        disabled={disabled}
+      />
+      <ChoiceField
+        label="住宿标准"
+        options={ACCOMMODATION_LEVELS}
+        value={value.accommodation_level}
+        onChange={(levels) => onChange({ accommodation_level: levels })}
+        max={5}
+        disabled={disabled}
+      />
+      <ChoiceField
+        label="活动偏好"
+        options={ACTIVITY_PREFERENCES}
+        value={value.activity_preferences}
+        onChange={(activities) =>
+          onChange({ activity_preferences: activities })
+        }
+        max={20}
+        disabled={disabled}
+      />
+      <ChoiceField
+        label="景点偏好"
+        options={ATTRACTION_CATEGORIES}
+        value={value.attraction_categories}
+        onChange={(categories) =>
+          onChange({ attraction_categories: categories })
+        }
+        max={20}
+        disabled={disabled}
+      />
+      <div className="grid gap-4 sm:grid-cols-3">
+        <PreferenceSelect
+          label="旅行节奏"
+          options={TRAVEL_STYLES}
+          value={value.travel_style}
+          onChange={(style) => onChange({ travel_style: style })}
+          disabled={disabled}
+        />
+        <PreferenceSelect
+          label="消费偏好"
+          options={BUDGET_PREFERENCES}
+          value={value.budget_flexibility}
+          onChange={(budget) => onChange({ budget_flexibility: budget })}
+          disabled={disabled}
+        />
+        <PreferenceSelect
+          label="出游类型"
+          options={GROUP_TRAVEL_PREFERENCES}
+          value={value.group_travel_preference}
+          onChange={(group) => onChange({ group_travel_preference: group })}
+          disabled={disabled}
+        />
+      </div>
+      <div className="space-y-2">
+        <Label htmlFor={`${id}-diet`}>饮食偏好与限制</Label>
+        <Textarea
+          id={`${id}-diet`}
+          rows={2}
+          maxLength={1200}
+          value={value.dietary_restrictions ?? ''}
+          onChange={(event) =>
+            onChange({ dietary_restrictions: event.target.value })
+          }
+          placeholder="例如素食或食物过敏"
+        />
+      </div>
+      <div className="space-y-2">
+        <Label htmlFor={`${id}-custom`}>其他出行需求</Label>
+        <Textarea
+          id={`${id}-custom`}
+          rows={2}
+          maxLength={1200}
+          value={value.custom_preferences ?? ''}
+          onChange={(event) =>
+            onChange({ custom_preferences: event.target.value })
+          }
+          placeholder="例如需要无障碍通行"
+        />
+      </div>
+    </div>
   );
 }

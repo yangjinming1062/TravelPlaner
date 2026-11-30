@@ -1,55 +1,64 @@
 import axios from 'axios';
+import { getToken, setToken } from '@/lib/auth';
 
-// 创建 axios 实例
+interface ErrorDetails {
+  field: string;
+  message: string;
+}
+
+interface ErrorResponse {
+  message?: string;
+  code?: string;
+  details?: ErrorDetails[];
+}
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+    readonly code?: string,
+    readonly details?: ErrorDetails[],
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
 const apiClient = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api/v1',
-  timeout: 10000,
-  headers: {
-    'Content-Type': 'application/json',
-  },
+  baseURL:
+    import.meta.env.VITE_API_BASE_URL ||
+    (import.meta.env.DEV ? 'http://localhost:8000/api/v1' : '/api/v1'),
+  timeout: 12_000,
 });
 
-// 请求拦截器
-apiClient.interceptors.request.use(
-  (config) => {
-    // 从 localStorage 获取 token
-    const token = localStorage.getItem('token');
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
-    return config;
-  },
-  (error) => {
+apiClient.interceptors.request.use((config) => {
+  const token = getToken();
+  if (token) config.headers.set('Authorization', `Bearer ${token}`);
+  return config;
+});
+
+apiClient.interceptors.response.use(undefined, (error: unknown) => {
+  if (axios.isCancel(error) || !axios.isAxiosError<ErrorResponse>(error)) {
     return Promise.reject(error);
-  },
-);
+  }
 
-// 响应拦截器
-apiClient.interceptors.response.use(
-  (response) => {
-    return response.data;
-  },
-  (error) => {
-    if (error.response?.status === 401) {
-      // token 过期或无效，清除本地存储并跳转到登录页
-      localStorage.removeItem('token');
-      window.location.href = '/login';
-    }
+  const status = error.response?.status;
+  const token = getToken();
+  if (
+    status === 401 &&
+    token &&
+    error.config?.headers.get('Authorization') === `Bearer ${token}`
+  ) {
+    setToken(null);
+  }
 
-    // 提取后端返回的错误信息
-    if (error.response?.data?.message) {
-      // 创建一个新的错误对象，将后端的错误信息作为 message
-      const customError = new Error(error.response.data.message);
-      customError.name = 'APIError';
-      // 保留原始的响应信息
-      (customError as any).response = error.response;
-      (customError as any).code = error.response.data.code;
-      (customError as any).details = error.response.data.details;
-      return Promise.reject(customError);
-    }
-
-    return Promise.reject(error);
-  },
-);
+  const data = error.response?.data;
+  const fallback = status
+    ? '请求失败，请稍后重试。'
+    : '无法连接到服务器，请检查网络后重试。';
+  return Promise.reject(
+    new ApiError(data?.message || fallback, status, data?.code, data?.details),
+  );
+});
 
 export default apiClient;

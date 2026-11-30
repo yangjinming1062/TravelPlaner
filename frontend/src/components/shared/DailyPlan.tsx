@@ -1,156 +1,104 @@
-import React from 'react';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Separator } from '@/components/ui/separator';
-import { Clock, MapPin, Bed } from 'lucide-react';
-import {
-  DailyPlanSchema,
-  ActivityPlanSchema,
-  AccommodationPlanSchema,
-} from '@/types/planning';
+import { BedDouble, CalendarDays, MapPin } from 'lucide-react';
+import { PlaceLink } from './ItineraryReferences';
+import { RouteLegs } from './RouteInfo';
+import { formatCalendarDate } from '@/lib/format';
+import type { PlanResult } from '@/types/planning';
 
-interface DailyPlanProps {
-  dailyPlan: DailyPlanSchema;
-  showRouteInfo?: boolean;
-}
-
-export const DailyPlanCard: React.FC<DailyPlanProps> = ({
-  dailyPlan,
-  showRouteInfo = false,
-}) => {
+export function DailyPlanList({ plan }: { plan: PlanResult }) {
   return (
-    <Card className="mb-4">
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <span>{dailyPlan.date}</span>
-          <Badge variant="outline">
-            第{new Date(dailyPlan.date).getDate()}天
-          </Badge>
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        {/* 住宿信息 */}
-        <AccommodationInfo accommodation={dailyPlan.accommodation} />
-
-        <Separator />
-
-        {/* 活动列表 */}
-        <div className="space-y-3">
-          <h4 className="font-medium flex items-center gap-2">
-            <Clock className="w-4 h-4" />
-            今日行程
-          </h4>
-          {dailyPlan.activities.map((activity, index) => (
-            <ActivityItem key={index} activity={activity} />
-          ))}
-        </div>
-
-        {/* 路线信息（可选） */}
-        {showRouteInfo &&
-          dailyPlan.route_plan &&
-          dailyPlan.route_plan.length > 0 && (
-            <>
-              <Separator />
-              <div className="space-y-2">
-                <h4 className="font-medium">交通安排</h4>
-                {dailyPlan.route_plan.map((route, index) => (
-                  <div
-                    key={index}
-                    className="text-sm text-gray-600 bg-gray-50 p-2 rounded"
-                  >
-                    <div className="flex items-center gap-2">
-                      <MapPin className="w-3 h-3" />
-                      {route.from_location} → {route.to_location}
-                    </div>
-                    <div className="flex justify-between mt-1">
-                      <span>{route.transport_type}</span>
-                      <span>{route.estimated_time}</span>
-                      {route.cost && <span>¥{route.cost}</span>}
-                    </div>
-                  </div>
-                ))}
+    <section aria-labelledby="daily-heading" className="space-y-4">
+      <h2 id="daily-heading" className="text-xl font-semibold">
+        逐日行程
+      </h2>
+      {plan.daily_plan.map((day, index) => (
+        <article
+          key={day.date}
+          id={`day-${day.date}`}
+          className="scroll-mt-4 rounded-xl border bg-card target:ring-2 target:ring-ring"
+        >
+          <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b px-5 py-4 sm:px-6 print:break-after-avoid">
+            <h3 className="flex items-center gap-2 text-base font-semibold">
+              <CalendarDays className="size-4 text-primary" aria-hidden /> 第{' '}
+              {index + 1} 天
+            </h3>
+            <time dateTime={day.date} className="text-sm text-muted-foreground">
+              {formatCalendarDate(day.date)}
+            </time>
+          </header>
+          <div className="space-y-5 p-5 sm:p-6">
+            {day.route_plan.length > 0 && (
+              <div className="space-y-3">
+                <h4 className="font-medium">当日交通</h4>
+                <RouteLegs
+                  legs={day.route_plan}
+                  evidence={plan.evidence}
+                  currency={plan.currency}
+                />
               </div>
-            </>
-          )}
-
-        {/* 备注 */}
-        {dailyPlan.notes && (
-          <>
-            <Separator />
-            <div className="text-sm text-gray-600 italic">
-              💡 {dailyPlan.notes}
+            )}
+            {day.activities.length > 0 ? (
+              <ol aria-label="游览安排" className="space-y-4">
+                {day.activities.map((activity, index) => (
+                  <li
+                    key={index}
+                    className="grid gap-x-3 gap-y-1.5 border-l-2 border-primary/25 pl-3 sm:grid-cols-[5.25rem_1fr] print:break-inside-avoid"
+                  >
+                    <div className="text-sm font-semibold tabular-nums text-primary">
+                      {activity.time}
+                    </div>
+                    <div className="min-w-0 space-y-1">
+                      <h4 className="font-semibold">{activity.name}</h4>
+                      {activity.description && (
+                        <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
+                          {activity.description}
+                        </p>
+                      )}
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                        {activity.location && (
+                          <span className="inline-flex items-center gap-1">
+                            <MapPin className="size-3.5 shrink-0" aria-hidden />{' '}
+                            {activity.location}
+                          </span>
+                        )}
+                        <PlaceLink url={activity.source_url} />
+                      </div>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <p className="text-sm text-muted-foreground">当天无游览安排。</p>
+            )}
+            <div className="flex items-start gap-2 rounded-lg bg-muted/55 p-3 text-sm print:break-inside-avoid">
+              <BedDouble
+                className="mt-0.5 size-4 shrink-0 text-primary"
+                aria-hidden
+              />
+              <div className="space-y-1">
+                <h4 className="font-semibold">{day.accommodation.name}</h4>
+                <p className="text-muted-foreground">
+                  {day.accommodation.type}
+                  {day.accommodation.price_range &&
+                    day.accommodation.price_range !== '—' &&
+                    ` · ${day.accommodation.price_range}`}
+                </p>
+                {day.accommodation.description &&
+                  day.accommodation.description !== day.notes && (
+                    <p className="whitespace-pre-line leading-relaxed text-muted-foreground">
+                      {day.accommodation.description}
+                    </p>
+                  )}
+                <PlaceLink url={day.accommodation.source_url} />
+              </div>
             </div>
-          </>
-        )}
-      </CardContent>
-    </Card>
+            {day.notes && (
+              <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
+                {day.notes}
+              </p>
+            )}
+          </div>
+        </article>
+      ))}
+    </section>
   );
-};
-
-// 住宿信息组件
-const AccommodationInfo: React.FC<{
-  accommodation: AccommodationPlanSchema;
-}> = ({ accommodation }) => (
-  <div className="bg-blue-50 p-3 rounded-lg">
-    <div className="flex items-center gap-2 mb-2">
-      <Bed className="w-4 h-4 text-blue-600" />
-      <span className="font-medium text-blue-900">{accommodation.name}</span>
-      <Badge variant="secondary">{accommodation.type}</Badge>
-    </div>
-    <div className="text-sm text-blue-700">
-      <div>价格区间: {accommodation.price_range}</div>
-      {accommodation.description && (
-        <div className="mt-1">推荐理由: {accommodation.description}</div>
-      )}
-    </div>
-  </div>
-);
-
-// 活动项组件
-const ActivityItem: React.FC<{ activity: ActivityPlanSchema }> = ({
-  activity,
-}) => (
-  <div className="flex items-start gap-3 p-3 bg-green-50 rounded-lg">
-    <div className="flex-shrink-0 w-16 text-sm font-medium text-green-700">
-      {activity.time}
-    </div>
-    <div className="flex-grow">
-      <div className="font-medium text-green-900">{activity.name}</div>
-      {activity.location && (
-        <div className="text-sm text-green-600 flex items-center gap-1 mt-1">
-          <MapPin className="w-3 h-3" />
-          {activity.location}
-        </div>
-      )}
-      {activity.description && (
-        <div className="text-sm text-green-700 mt-1">
-          {activity.description}
-        </div>
-      )}
-    </div>
-  </div>
-);
-
-// 每日行程列表组件
-interface DailyPlanListProps {
-  dailyPlans: DailyPlanSchema[];
-  showRouteInfo?: boolean;
-  className?: string;
 }
-
-export const DailyPlanList: React.FC<DailyPlanListProps> = ({
-  dailyPlans,
-  showRouteInfo = false,
-  className = '',
-}) => (
-  <div className={className}>
-    <h3 className="text-lg font-semibold mb-4">每日行程安排</h3>
-    {dailyPlans.map((dailyPlan, index) => (
-      <DailyPlanCard
-        key={index}
-        dailyPlan={dailyPlan}
-        showRouteInfo={showRouteInfo}
-      />
-    ))}
-  </div>
-);

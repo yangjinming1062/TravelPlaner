@@ -1,7 +1,10 @@
+import type { PlanningMode } from '@/types/planning';
+
 // 规划相关常量定义
 
 // 交通方式
 export const TRANSPORT_MODES = [
+  { value: '自驾', label: '自驾' },
   { value: '自驾（纯油）', label: '自驾（纯油）' },
   { value: '自驾（纯电）', label: '自驾（纯电）' },
   { value: '自驾（混动）', label: '自驾（混动）' },
@@ -12,6 +15,7 @@ export const TRANSPORT_MODES = [
 
 // 住宿标准
 export const ACCOMMODATION_LEVELS = [
+  { value: 1, label: '1 星 / 简约' },
   { value: 2, label: '2星/经济' },
   { value: 3, label: '3星/舒适' },
   { value: 4, label: '4星/高档' },
@@ -157,55 +161,36 @@ export const PLANNING_STATUS = [
   { value: 'failed', label: '失败' },
 ] as const;
 
-// 偏好设置默认值
-export const DEFAULT_PREFERENCES = {
-  preferred_transport_modes: [],
-  accommodation_level: [3],
-  activity_preferences: [],
-  attraction_categories: [],
-  travel_style: '平衡型',
-  budget_flexibility: '性价比优先',
-  group_travel_preference: '家庭',
-  dietary_restrictions: '',
-  custom_preferences: '',
-} as const;
+export const PLANNING_MODES = {
+  single: {
+    title: '单一目的地',
+    description: '确定一处目的地，安排往返交通、住宿和每天的游览。',
+  },
+  route: {
+    title: '沿途游玩',
+    description: '在起终点之间查找符合绕行和停留上限的经停点。',
+  },
+  multi: {
+    title: '多节点',
+    description: '指定到访顺序和各站日期，串联节点之间的交通与行程。',
+  },
+  smart: {
+    title: '智能推荐',
+    description: '给出时间、距离和偏好，筛选目的地并生成完整行程。',
+  },
+} satisfies Record<PlanningMode, { title: string; description: string }>;
 
-// 前端偏好设置默认值
-export const DEFAULT_TRAVEL_PREFERENCES = {
-  transportMethods: [] as TransportMode[],
-  accommodationLevels: [4] as AccommodationLevel[],
-  activityTypes: [] as ActivityPreference[],
-  scenicTypes: [] as AttractionCategory[],
-  travelStyle: '平衡型' as TravelStyle,
-  budgetType: '性价比优先' as BudgetPreference,
-  budgetRange: '',
-  dietaryRestrictions: '',
-  travelType: '夫妻' as GroupTravelPreference,
-  specialRequirements: '',
-};
+export const planningModes = Object.keys(PLANNING_MODES) as PlanningMode[];
 
-// 通用规划数据默认值
-export const DEFAULT_COMMON_PLANNING_DATA = {
-  planTitle: '',
-  departureDate: undefined,
-  returnDate: undefined,
-  primaryTransport: '自驾（纯电）' as TransportMode,
-  groupSize: 2, // 默认2人（夫妻）
-};
+export const isPlanningMode = (value: string): value is PlanningMode =>
+  planningModes.some((mode) => mode === value);
 
-// 类型定义
 export type TransportMode = (typeof TRANSPORT_MODES)[number]['value'];
-export type AccommodationLevel = (typeof ACCOMMODATION_LEVELS)[number]['value'];
-export type ActivityPreference = (typeof ACTIVITY_PREFERENCES)[number]['value'];
-export type AttractionCategory =
-  (typeof ATTRACTION_CATEGORIES)[number]['value'];
-export type TravelStyle = (typeof TRAVEL_STYLES)[number]['value'];
-export type BudgetPreference = (typeof BUDGET_PREFERENCES)[number]['value'];
-export type GroupTravelPreference =
-  (typeof GROUP_TRAVEL_PREFERENCES)[number]['value'];
 export type RoutePreference = (typeof ROUTE_PREFERENCES)[number]['value'];
-export type PreferredStopType = (typeof PREFERRED_STOP_TYPES)[number]['value'];
-export type EnvironmentPreference =
-  (typeof ENVIRONMENT_PREFERENCES)[number]['value'];
-export type AvoidRegion = (typeof AVOID_REGIONS)[number]['value'];
 export type PlanningStatus = (typeof PLANNING_STATUS)[number]['value'];
+
+export function preferredTransport(modes?: string[] | null) {
+  return modes?.find((mode): mode is TransportMode =>
+    TRANSPORT_MODES.some((option) => option.value === mode),
+  );
+}

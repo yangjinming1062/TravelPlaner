@@ -1,17 +1,20 @@
-// 用户相关类型定义
+import type { PlanningPreferences } from './planning';
+
 export interface LoginRequest {
   username: string;
   password: string;
 }
 
-export interface RegisterRequest {
-  username: string;
-  password: string;
+export interface RegisterRequest extends LoginRequest {
   phone: string;
   email?: string;
 }
 
-export interface UserSchema {
+export interface ResetPasswordRequest extends LoginRequest {
+  captcha: string;
+}
+
+export interface UserInfo {
   id: string;
   username: string;
   nickname: string;
@@ -23,49 +26,22 @@ export interface UserSchema {
   preferences_configured: boolean;
 }
 
-export interface UserProfileSchema extends UserSchema {
-  budget_min: number;
-  budget_max: number;
-  budget_flexibility: string;
-  preferred_transport_modes: string[];
-  accommodation_level: number[];
-  group_travel_preference: string;
-  activity_preferences: string[];
-  attraction_categories: string[];
-  travel_style: string;
-  dietary_restrictions: string;
+export interface UserPreferences extends PlanningPreferences {
   display_language: string;
-  custom_preferences: string;
 }
 
-export interface UserPreferencesSchema {
-  budget_min: number;
-  budget_max: number;
-  budget_flexibility: string;
-  preferred_transport_modes: string[];
-  accommodation_level: number[];
-  group_travel_preference: string;
-  activity_preferences: string[];
-  attraction_categories: string[];
-  travel_style: string;
-  dietary_restrictions: string;
-  display_language: string;
-  custom_preferences: string;
-}
+export type UserProfile = UserInfo & UserPreferences;
 
 export interface LoginResponse {
-  user: UserSchema;
+  user: UserInfo;
   token: string;
 }
 
-export interface UpdateUserProfileRequest {
-  nickname?: string;
-  email?: string;
-  phone?: string;
-  gender?: string;
-}
+export type UpdateUserProfile = Partial<
+  Pick<UserInfo, 'nickname' | 'email' | 'phone' | 'gender'>
+>;
 
-export interface UpdatePasswordRequest {
+export interface ChangePassword {
   old: string;
   new: string;
 }

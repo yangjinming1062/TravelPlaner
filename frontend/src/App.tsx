@@ -1,63 +1,116 @@
-import { Toaster } from '@/components/ui/toaster';
-import { Toaster as Sonner } from '@/components/ui/sonner';
-import { TooltipProvider } from '@/components/ui/tooltip';
+import { useEffect, useState, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import {
+  BrowserRouter,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useSearchParams,
+} from 'react-router-dom';
+import ProtectedRoute from '@/components/auth/ProtectedRoute';
+import NavigationHeader from '@/components/shared/NavigationHeader';
+import { Loading } from '@/components/shared/RequestFeedback';
+import { Toaster } from '@/components/ui/toaster';
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { planningModes } from '@/constants/planning';
+import { retryQuery, useUserInfo } from '@/hooks/use-api';
+import { safeNext, useSessionToken } from '@/lib/auth';
 import Index from './pages/Index';
+import Login from './pages/Login';
 import NotFound from './pages/NotFound';
+import PlanningHistory from './pages/PlanningHistory';
+import PlanningResult from './pages/PlanningResult';
+import PlanningTask from './pages/PlanningTask';
+import PreferencesSetup from './pages/PreferencesSetup';
+import Register from './pages/Register';
+import ResetPassword from './pages/ResetPassword';
+import UserCenter from './pages/UserCenter';
 
-// 认证组件
-import ProtectedRoute from './components/auth/ProtectedRoute';
+function ScrollToPage() {
+  const { pathname, hash } = useLocation();
+  useEffect(() => {
+    if (hash) {
+      document.getElementById(hash.slice(1))?.scrollIntoView();
+    } else {
+      window.scrollTo(0, 0);
+    }
+  }, [pathname, hash]);
+  return null;
+}
 
-// 用户认证和设置页面
-import LoginPage from './pages/Login';
-import RegisterPage from './pages/Register';
-import PreferencesSetupPage from './pages/PreferencesSetup';
-import UserCenterPage from './pages/UserCenter';
-import PlanningHistoryPage from './pages/PlanningHistory';
+function GuestsOnly({ children }: { children: ReactNode }) {
+  const token = useSessionToken();
+  const [params] = useSearchParams();
+  const account = useUserInfo();
+  if (!token) return children;
+  const next = safeNext(params.get('next'));
+  if (account.isPending) {
+    return (
+      <main className="mx-auto max-w-xl px-4 py-10">
+        <Loading>正在读取账户…</Loading>
+      </main>
+    );
+  }
+  if (account.data?.preferences_configured === false) {
+    return (
+      <Navigate
+        to={`/preferences-setup?${new URLSearchParams({ start: '1', next })}`}
+        replace
+      />
+    );
+  }
+  return <Navigate to={next} replace />;
+}
 
-import SingleTaskPage from './pages/single/task';
-import SingleResultPage from './pages/single/result';
-import RouteTaskPage from './pages/route/task';
-import RouteResultPage from './pages/route/result';
-import MultiTaskPage from './pages/multi/task';
-import MultiResultPage from './pages/multi/result';
-import SmartTaskPage from './pages/smart/task';
-import SmartResultPage from './pages/smart/result';
+function SessionRoutes() {
+  const [client] = useState(() => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: retryQuery } },
+    });
+    queryClient.setQueryDefaults(['planning-draft'], { gcTime: Infinity });
+    return queryClient;
+  });
 
-const queryClient = new QueryClient();
+  useEffect(() => () => client.clear(), [client]);
 
-const App = () => (
-  <QueryClientProvider client={queryClient}>
-    <TooltipProvider>
-      <Toaster />
-      <Sonner />
-      <BrowserRouter>
+  return (
+    <QueryClientProvider client={client}>
+      <TooltipProvider>
+        <Toaster />
+        <ScrollToPage />
+        <NavigationHeader />
         <Routes>
           <Route path="/" element={<Index />} />
-
-          {/* 用户认证和设置路由 */}
           <Route
             path="/login"
             element={
-              <ProtectedRoute requireAuth={false}>
-                <LoginPage />
-              </ProtectedRoute>
+              <GuestsOnly>
+                <Login />
+              </GuestsOnly>
             }
           />
           <Route
             path="/register"
             element={
-              <ProtectedRoute requireAuth={false}>
-                <RegisterPage />
-              </ProtectedRoute>
+              <GuestsOnly>
+                <Register />
+              </GuestsOnly>
+            }
+          />
+          <Route
+            path="/reset-password"
+            element={
+              <GuestsOnly>
+                <ResetPassword />
+              </GuestsOnly>
             }
           />
           <Route
             path="/preferences-setup"
             element={
               <ProtectedRoute>
-                <PreferencesSetupPage />
+                <PreferencesSetup />
               </ProtectedRoute>
             }
           />
@@ -65,129 +118,67 @@ const App = () => (
             path="/user-center"
             element={
               <ProtectedRoute>
-                <UserCenterPage />
+                <UserCenter />
               </ProtectedRoute>
             }
+          />
+          <Route
+            path="/planning-stats"
+            element={<Navigate to="/user-center#planning-stats" replace />}
           />
           <Route
             path="/planning-history"
             element={
               <ProtectedRoute>
-                <PlanningHistoryPage />
+                <PlanningHistory />
               </ProtectedRoute>
             }
           />
-
-          {/* 单一目的地模式路由 */}
-          <Route
-            path="/single/task"
-            element={
-              <ProtectedRoute>
-                <SingleTaskPage />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/single/list"
-            element={
-              <ProtectedRoute>
-                <Navigate to="/planning-history?type=single" replace />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/single/result/:taskId"
-            element={
-              <ProtectedRoute>
-                <SingleResultPage />
-              </ProtectedRoute>
-            }
-          />
-
-          {/* 沿途游玩模式路由 */}
-          <Route
-            path="/route/task"
-            element={
-              <ProtectedRoute>
-                <RouteTaskPage />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/route/list"
-            element={
-              <ProtectedRoute>
-                <Navigate to="/planning-history?type=route" replace />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/route/result/:taskId"
-            element={
-              <ProtectedRoute>
-                <RouteResultPage />
-              </ProtectedRoute>
-            }
-          />
-
-          {/* 多节点模式路由 */}
-          <Route
-            path="/multi/task"
-            element={
-              <ProtectedRoute>
-                <MultiTaskPage />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/multi/list"
-            element={
-              <ProtectedRoute>
-                <Navigate to="/planning-history?type=multi" replace />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/multi/result/:taskId"
-            element={
-              <ProtectedRoute>
-                <MultiResultPage />
-              </ProtectedRoute>
-            }
-          />
-
-          {/* 智能推荐模式路由 */}
-          <Route
-            path="/smart/task"
-            element={
-              <ProtectedRoute>
-                <SmartTaskPage />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/smart/list"
-            element={
-              <ProtectedRoute>
-                <Navigate to="/planning-history?type=smart" replace />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/smart/result/:taskId"
-            element={
-              <ProtectedRoute>
-                <SmartResultPage />
-              </ProtectedRoute>
-            }
-          />
-
-          {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}
+          {planningModes.flatMap((mode) => [
+            <Route
+              key={`${mode}-task`}
+              path={`/${mode}/task`}
+              element={
+                <ProtectedRoute>
+                  <PlanningTask key={mode} mode={mode} />
+                </ProtectedRoute>
+              }
+            />,
+            <Route
+              key={`${mode}-list`}
+              path={`/${mode}/list`}
+              element={
+                <Navigate to={`/planning-history?type=${mode}`} replace />
+              }
+            />,
+            <Route
+              key={`${mode}-result`}
+              path={`/${mode}/result/:taskId`}
+              element={
+                <ProtectedRoute>
+                  <PlanningResult mode={mode} />
+                </ProtectedRoute>
+              }
+            />,
+          ])}
           <Route path="*" element={<NotFound />} />
         </Routes>
-      </BrowserRouter>
-    </TooltipProvider>
-  </QueryClientProvider>
-);
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+}
 
-export default App;
+function Session() {
+  const token = useSessionToken();
+  return <SessionRoutes key={token ?? 'guest'} />;
+}
+
+export default function App() {
+  return (
+    <BrowserRouter
+      future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+    >
+      <Session />
+    </BrowserRouter>
+  );
+}

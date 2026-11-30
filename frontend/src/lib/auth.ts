@@ -1,26 +1,59 @@
-import apiClient from '../api';
+import { useSyncExternalStore } from 'react';
 
-// 设置 API 基础 URL
-export const setApiBaseUrl = (url: string) => {
-  apiClient.defaults.baseURL = url;
-};
+const SESSION_EVENT = 'travelplanner:session';
 
-// 获取当前 token
-export const getToken = () => {
+export function getToken() {
   return localStorage.getItem('token');
-};
+}
 
-// 设置 token
-export const setToken = (token: string) => {
-  localStorage.setItem('token', token);
-};
+export function setToken(token: string | null) {
+  if (token) {
+    localStorage.setItem('token', token);
+  } else {
+    localStorage.removeItem('token');
+  }
+  window.dispatchEvent(new Event(SESSION_EVENT));
+}
 
-// 清除 token
-export const clearToken = () => {
-  localStorage.removeItem('token');
-};
+function subscribe(callback: () => void) {
+  function onStorage(event: StorageEvent) {
+    if (event.key === 'token' || event.key === null) callback();
+  }
+  window.addEventListener(SESSION_EVENT, callback);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener(SESSION_EVENT, callback);
+    window.removeEventListener('storage', onStorage);
+  };
+}
 
-// 检查是否已登录
-export const isAuthenticated = () => {
-  return !!getToken();
-};
+export function useSessionToken() {
+  return useSyncExternalStore(subscribe, getToken);
+}
+
+export function signOut(passwordChanged = false) {
+  setToken(null);
+  window.location.replace(
+    passwordChanged ? '/login?password-changed=1' : '/login',
+  );
+}
+
+export function safeNext(next: string | null) {
+  if (!next?.startsWith('/')) return '/';
+  try {
+    const destination = new URL(next, window.location.origin);
+    if (
+      destination.origin === window.location.origin &&
+      !destination.pathname.startsWith('//')
+    ) {
+      return destination.pathname + destination.search + destination.hash;
+    }
+  } catch {
+    return '/';
+  }
+  return '/';
+}
+
+export function loginPath(next: string) {
+  return `/login?${new URLSearchParams({ next })}`;
+}

@@ -1,261 +1,218 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import * as userApi from '../api/user';
-import * as planningApi from '../api/planning';
-import {
-  LoginRequest,
-  RegisterRequest,
-  UpdateUserProfileRequest,
-  UpdatePasswordRequest,
-  UserPreferencesSchema,
-  LoginResponse,
-} from '../types/user';
-import {
-  PlanningSingleTaskSchema,
-  PlanningRouteTaskSchema,
-  PlanningMultiTaskSchema,
-  PlanningSmartTaskSchema,
-  PlanningResultFavoriteRequest,
-  PlanningTaskUnifiedListRequest,
-} from '../types/planning';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ApiError } from '@/api';
+import * as planningApi from '@/api/planning';
+import * as userApi from '@/api/user';
+import { useSessionToken } from '@/lib/auth';
+import { tripDraftKey } from '@/lib/planning-form';
+import type {
+  PlanningMode,
+  PlanningResults,
+  TaskList,
+  TaskListRequest,
+} from '@/types/planning';
+import type { PlanningStatus } from '@/constants/planning';
+import type { UserInfo, UserProfile } from '@/types/user';
 
-// 用户相关 Hooks
-export const useLogin = () => {
-  const queryClient = useQueryClient();
+const userInfoKey = ['user', 'info'];
+const userProfileKey = ['user', 'profile'];
+const userPreferencesKey = ['user', 'preferences'];
+const historyKey = ['planning', 'history'];
+const statsKey = ['planning', 'stats'];
+const statusKey = (mode: PlanningMode, id: number) => [
+  'planning',
+  'status',
+  mode,
+  id,
+];
+const resultKey = (mode: PlanningMode, id: number) => [
+  'planning',
+  'result',
+  mode,
+  id,
+];
 
+const isActive = (status: PlanningStatus | undefined) =>
+  status === 'pending' || status === 'processing';
+const isClientError = (error: Error | null) =>
+  error instanceof ApiError &&
+  error.status != null &&
+  error.status >= 400 &&
+  error.status < 500;
+
+export const retryQuery = (failureCount: number, error: Error) =>
+  failureCount < 2 && !isClientError(error);
+
+export function useUserInfo() {
+  const token = useSessionToken();
+  return useQuery({
+    queryKey: userInfoKey,
+    queryFn: ({ signal }) => userApi.getUserInfo(signal),
+    enabled: Boolean(token),
+    staleTime: 30_000,
+  });
+}
+
+export function useUserProfile() {
+  return useQuery({
+    queryKey: userProfileKey,
+    queryFn: ({ signal }) => userApi.getUserProfile(signal),
+  });
+}
+
+export function useUpdateUserProfile() {
+  const client = useQueryClient();
   return useMutation({
-    mutationFn: (data: LoginRequest) => userApi.login(data),
-    onSuccess: (data) => {
-      // 保存 token 到 localStorage
-      const loginData = data as unknown as LoginResponse;
-      localStorage.setItem('token', loginData.token);
-      // 更新用户信息缓存
-      queryClient.setQueryData(['user'], loginData.user);
+    mutationFn: userApi.updateUserProfile,
+    async onSuccess(user) {
+      await Promise.all([
+        client.cancelQueries({ queryKey: userInfoKey }),
+        client.cancelQueries({ queryKey: userProfileKey }),
+      ]);
+      client.setQueryData(userInfoKey, user);
+      client.setQueryData<UserProfile>(
+        userProfileKey,
+        (profile) => profile && { ...profile, ...user },
+      );
     },
   });
-};
+}
 
-export const useRegister = () => {
-  const queryClient = useQueryClient();
+export function useUserPreferences() {
+  return useQuery({
+    queryKey: userPreferencesKey,
+    queryFn: ({ signal }) => userApi.getUserPreferences(signal),
+    staleTime: 30_000,
+  });
+}
 
+export function useUpdateUserPreferences() {
+  const client = useQueryClient();
   return useMutation({
-    mutationFn: (data: RegisterRequest) => userApi.register(data),
-    onSuccess: (data) => {
-      // 保存 token 到 localStorage
-      const loginData = data as unknown as LoginResponse;
-      localStorage.setItem('token', loginData.token);
-      // 更新用户信息缓存
-      queryClient.setQueryData(['user'], loginData.user);
+    mutationFn: userApi.updateUserPreferences,
+    async onSuccess(preferences) {
+      await Promise.all([
+        client.cancelQueries({ queryKey: userPreferencesKey }),
+        client.cancelQueries({ queryKey: userInfoKey }),
+        client.cancelQueries({ queryKey: userProfileKey }),
+      ]);
+      client.setQueryData(userPreferencesKey, preferences);
+      client.setQueryData<UserInfo>(
+        userInfoKey,
+        (user) => user && { ...user, preferences_configured: true },
+      );
+      client.setQueryData<UserProfile>(
+        userProfileKey,
+        (profile) =>
+          profile && {
+            ...profile,
+            ...preferences,
+            preferences_configured: true,
+          },
+      );
     },
   });
-};
+}
 
-export const useUserProfile = () => {
-  return useQuery({
-    queryKey: ['user'],
-    queryFn: userApi.getUserProfile,
-    staleTime: 1000 * 60 * 5, // 5分钟
-  });
-};
-
-export const useUpdateUserProfile = () => {
-  const queryClient = useQueryClient();
-
+export function useCreatePlan() {
+  const client = useQueryClient();
   return useMutation({
-    mutationFn: (data: UpdateUserProfileRequest) =>
-      userApi.updateUserProfile(data),
-    onSuccess: (data) => {
-      // 更新用户信息缓存
-      queryClient.setQueryData(['user'], data);
+    mutationFn: planningApi.createPlan,
+    onSuccess() {
+      void client.invalidateQueries({ queryKey: historyKey });
+      void client.invalidateQueries({ queryKey: statsKey });
     },
   });
-};
+}
 
-export const useUserPreferences = () => {
+export function useTaskStatus(mode: PlanningMode, id: number) {
   return useQuery({
-    queryKey: ['user-preferences'],
-    queryFn: userApi.getUserPreferences,
-    staleTime: 1000 * 60 * 5, // 5分钟
+    queryKey: statusKey(mode, id),
+    queryFn: ({ signal }) => planningApi.getTaskStatus(mode, id, signal),
+    refetchInterval: (query) =>
+      isActive(query.state.data?.status) && !isClientError(query.state.error)
+        ? 2_500
+        : false,
+    refetchIntervalInBackground: true,
+    refetchOnWindowFocus: (query) => isActive(query.state.data?.status),
   });
-};
+}
 
-export const useUpdateUserPreferences = () => {
-  const queryClient = useQueryClient();
+export function usePlanResult(
+  mode: PlanningMode,
+  id: number,
+  completed: boolean,
+) {
+  return useQuery({
+    queryKey: resultKey(mode, id),
+    queryFn: ({ signal }) => planningApi.getPlanResult(mode, id, signal),
+    enabled: completed,
+  });
+}
 
+export function usePlanningHistory(request: TaskListRequest) {
+  return useQuery({
+    queryKey: [...historyKey, request],
+    queryFn: ({ signal }) => planningApi.listPlans(request, signal),
+    refetchInterval: (query) =>
+      query.state.data?.data.some((task) => isActive(task.status)) &&
+      !isClientError(query.state.error)
+        ? 5_000
+        : false,
+  });
+}
+
+export function useUpdateFavorite() {
+  const client = useQueryClient();
   return useMutation({
-    mutationFn: (data: Partial<UserPreferencesSchema>) =>
-      userApi.updateUserPreferences(data),
-    onSuccess: (data) => {
-      // 更新用户偏好缓存
-      queryClient.setQueryData(['user-preferences'], data);
-      // 更新用户信息缓存中的preferences_configured字段
-      queryClient.setQueryData(['user'], (oldData: any) => {
-        if (oldData) {
-          return { ...oldData, preferences_configured: true };
-        }
-        return oldData;
-      });
+    mutationFn: planningApi.updateFavorite,
+    async onSuccess(_, { mode, id, favorite }) {
+      const result = resultKey(mode, id);
+      await Promise.all([
+        client.cancelQueries({ queryKey: result }),
+        client.cancelQueries({ queryKey: historyKey }),
+      ]);
+      client.setQueryData<PlanningResults[PlanningMode]>(
+        result,
+        (plan) => plan && { ...plan, is_favorite: favorite },
+      );
+      client.setQueriesData<TaskList>(
+        { queryKey: historyKey },
+        (list) =>
+          list && {
+            ...list,
+            data: list.data.map((task) =>
+              task.id === id && task.planning_type === mode
+                ? { ...task, is_favorite: favorite }
+                : task,
+            ),
+          },
+      );
+      await Promise.all([
+        client.invalidateQueries({ queryKey: result }),
+        client.invalidateQueries({ queryKey: historyKey }),
+        client.invalidateQueries({ queryKey: statsKey }),
+      ]);
     },
   });
-};
+}
 
-// 规划相关 Hooks
-// 单一目的地规划
-export const useCreateSinglePlan = () => {
+export function useDeletePlan() {
+  const client = useQueryClient();
   return useMutation({
-    mutationFn: (data: PlanningSingleTaskSchema) =>
-      planningApi.createSinglePlan(data),
-  });
-};
-
-// 通用规划任务状态查询
-export const usePlanTaskStatus = (taskType: string, taskId: number) => {
-  return useQuery({
-    queryKey: ['plan-task-status', taskType, taskId],
-    queryFn: () => planningApi.getPlanTaskStatus(taskType, taskId),
-    refetchInterval: 10000, // 每10秒自动刷新状态
-    refetchIntervalInBackground: true, // 后台也继续刷新
-    staleTime: 0, // 立即过期，确保总是获取最新状态
-  });
-};
-
-// 各规划类型的便捷状态查询hooks
-export const useSinglePlanStatus = (taskId: number) =>
-  usePlanTaskStatus('single', taskId);
-export const useRoutePlanStatus = (taskId: number) =>
-  usePlanTaskStatus('route', taskId);
-export const useMultiPlanStatus = (taskId: number) =>
-  usePlanTaskStatus('multi', taskId);
-export const useSmartPlanStatus = (taskId: number) =>
-  usePlanTaskStatus('smart', taskId);
-
-export const useSinglePlanResult = (
-  taskId: number,
-  enabled: boolean = true,
-) => {
-  return useQuery({
-    queryKey: ['single-plan-result', taskId],
-    queryFn: () => planningApi.getSinglePlanResult(taskId),
-    enabled: enabled, // 只有在任务完成时才尝试获取结果
-    retry: (failureCount, error: any) => {
-      // 如果是任务正在处理中的错误，不重试
-      if (error?.response?.status === 400) {
-        return false;
-      }
-      return failureCount < 3;
-    },
-    retryDelay: 5000, // 5秒后重试
-  });
-};
-
-// 沿途游玩规划
-export const useCreateRoutePlan = () => {
-  return useMutation({
-    mutationFn: (data: PlanningRouteTaskSchema) =>
-      planningApi.createRoutePlan(data),
-  });
-};
-
-export const useRoutePlanResult = (taskId: number, enabled: boolean = true) => {
-  return useQuery({
-    queryKey: ['route-plan-result', taskId],
-    queryFn: () => planningApi.getRoutePlanResult(taskId),
-    enabled: enabled,
-    retry: (failureCount, error: any) => {
-      if (error?.response?.status === 400) {
-        return false;
-      }
-      return failureCount < 3;
-    },
-    retryDelay: 5000,
-  });
-};
-
-// 多节点规划
-export const useCreateMultiPlan = () => {
-  return useMutation({
-    mutationFn: (data: PlanningMultiTaskSchema) =>
-      planningApi.createMultiPlan(data),
-  });
-};
-
-export const useMultiPlanResult = (taskId: number, enabled: boolean = true) => {
-  return useQuery({
-    queryKey: ['multi-plan-result', taskId],
-    queryFn: () => planningApi.getMultiPlanResult(taskId),
-    enabled: enabled,
-    retry: (failureCount, error: any) => {
-      if (error?.response?.status === 400) {
-        return false;
-      }
-      return failureCount < 3;
-    },
-    retryDelay: 5000,
-  });
-};
-
-// 智能推荐规划
-export const useCreateSmartPlan = () => {
-  return useMutation({
-    mutationFn: (data: PlanningSmartTaskSchema) =>
-      planningApi.createSmartPlan(data),
-  });
-};
-
-export const useSmartPlanResult = (taskId: number, enabled: boolean = true) => {
-  return useQuery({
-    queryKey: ['smart-plan-result', taskId],
-    queryFn: () => planningApi.getSmartPlanResult(taskId),
-    enabled: enabled,
-    retry: (failureCount, error: any) => {
-      if (error?.response?.status === 400) {
-        return false;
-      }
-      return failureCount < 3;
-    },
-    retryDelay: 5000,
-  });
-};
-
-// 通用规划操作
-export const useUpdatePlanFavorite = () => {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: ({
-      taskType,
-      taskId,
-      data,
-    }: {
-      taskType: string;
-      taskId: number;
-      data: PlanningResultFavoriteRequest;
-    }) => planningApi.updatePlanFavorite(taskType, taskId, data),
-    onSuccess: () => {
-      // 失效相关查询以触发重新获取
-      queryClient.invalidateQueries({ queryKey: ['single-plans'] });
-      queryClient.invalidateQueries({ queryKey: ['route-plans'] });
-      queryClient.invalidateQueries({ queryKey: ['multi-plans'] });
-      queryClient.invalidateQueries({ queryKey: ['smart-plans'] });
-      queryClient.invalidateQueries({ queryKey: ['all-plans'] });
+    mutationFn: planningApi.deletePlan,
+    async onSuccess(_, { mode, id }) {
+      client.removeQueries({ queryKey: statusKey(mode, id) });
+      client.removeQueries({ queryKey: resultKey(mode, id) });
+      client.removeQueries({ queryKey: tripDraftKey(mode, id) });
+      void client.invalidateQueries({ queryKey: statsKey });
+      await client.invalidateQueries({ queryKey: historyKey });
     },
   });
-};
+}
 
-export const usePlanningStats = () => {
+export function usePlanningStats() {
   return useQuery({
-    queryKey: ['planning-stats'],
-    queryFn: planningApi.getPlanningStats,
+    queryKey: statsKey,
+    queryFn: ({ signal }) => planningApi.getPlanningStats(signal),
   });
-};
-
-// 统一规划查询
-export const useAllPlansList = (params: PlanningTaskUnifiedListRequest) => {
-  return useQuery({
-    queryKey: ['all-plans', params],
-    queryFn: () => planningApi.getAllPlans(params),
-  });
-};
-
-export const useAllPlans = (params: PlanningTaskUnifiedListRequest) => {
-  return useAllPlansList(params);
-};
+}

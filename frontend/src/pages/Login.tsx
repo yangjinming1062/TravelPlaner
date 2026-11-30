@@ -1,155 +1,101 @@
-import React, { useState } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
+import { useState, type FormEvent } from 'react';
+import { useMutation } from '@tanstack/react-query';
+import { Link, useSearchParams } from 'react-router-dom';
+import { login } from '@/api/user';
+import AuthFrame from '@/components/auth/AuthFrame';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Separator } from '@/components/ui/separator';
-import { LogIn, UserPlus } from 'lucide-react';
-import { useToast } from '@/hooks/use-toast';
-import { useLogin } from '@/hooks/use-api';
+import { ErrorNotice } from '@/components/shared/RequestFeedback';
+import { safeNext, setToken } from '@/lib/auth';
 
-const LoginPage: React.FC = () => {
-  const navigate = useNavigate();
-  const location = useLocation();
-  const { toast } = useToast();
-  const { mutate: login, isPending } = useLogin();
+export default function Login() {
+  const [params] = useSearchParams();
+  const next = safeNext(params.get('next'));
+  const nextQuery = next === '/' ? '' : `?${new URLSearchParams({ next })}`;
+  const loggedIn = useMutation({ mutationFn: login });
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
 
-  // 获取用户原本想要访问的页面
-  const from = (location.state as any)?.from || '/';
-
-  const [formData, setFormData] = useState({
-    username: '',
-    password: '',
-  });
-
-  const handleLogin = () => {
-    if (!formData.username || !formData.password) {
-      toast({
-        title: '信息不完整',
-        description: '请输入用户名和密码',
-        variant: 'destructive',
-      });
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (loggedIn.isPending) return;
+    setError('');
+    if (!username.trim() || !password) {
+      setError('请输入账号和密码。');
       return;
     }
-
-    login(
+    loggedIn.mutate(
+      { username: username.trim(), password },
       {
-        username: formData.username,
-        password: formData.password,
-      },
-      {
-        onSuccess: (data) => {
-          toast({
-            title: '登录成功',
-            description: '欢迎回来！',
-          });
-          // 根据用户是否配置过偏好设置决定跳转
-          const loginData = data as any;
-          if (!loginData.user.preferences_configured) {
-            // 如果未配置偏好设置，跳转到偏好设置页面
-            navigate('/preferences-setup', { replace: true });
-          } else {
-            // 已配置偏好设置，重定向到用户原本想要访问的页面
-            navigate(from, { replace: true });
-          }
-        },
-        onError: (error: any) => {
-          toast({
-            title: '登录失败',
-            description: error.message || '用户名或密码错误',
-            variant: 'destructive',
-          });
-        },
+        onSuccess: ({ token }) => setToken(token),
       },
     );
-  };
-
-  const handleRegister = () => {
-    navigate('/register');
-  };
-
-  const handleKeyPress = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
-      handleLogin();
-    }
-  };
+  }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 flex items-center justify-center p-4">
-      <div className="w-full max-w-md">
-        <Card className="shadow-lg">
-          <CardHeader className="text-center">
-            <CardTitle className="text-2xl font-bold text-blue-600">
-              智能旅游规划
-            </CardTitle>
-            <p className="text-gray-600">登录开始你的旅程</p>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div>
-              <Label htmlFor="username">用户名</Label>
-              <Input
-                id="username"
-                placeholder="请输入用户名"
-                value={formData.username}
-                onChange={(e) =>
-                  setFormData((prev) => ({ ...prev, username: e.target.value }))
-                }
-                onKeyPress={handleKeyPress}
-                className="mt-2"
-              />
-            </div>
-
-            <div>
-              <Label htmlFor="password">密码</Label>
-              <Input
-                id="password"
-                type="password"
-                placeholder="请输入密码"
-                value={formData.password}
-                onChange={(e) =>
-                  setFormData((prev) => ({ ...prev, password: e.target.value }))
-                }
-                onKeyPress={handleKeyPress}
-                className="mt-2"
-              />
-            </div>
-
-            <Button
-              onClick={handleLogin}
-              className="w-full"
-              size="lg"
-              disabled={isPending}
+    <AuthFrame
+      title="登录"
+      description="登录后可以生成行程、收藏方案和查看规划历史。"
+    >
+      <form noValidate onSubmit={submit} className="space-y-4">
+        {params.get('password-changed') === '1' && (
+          <p
+            role="status"
+            className="rounded-md bg-muted p-3 text-sm text-primary"
+          >
+            密码已修改，请使用新密码登录。
+          </p>
+        )}
+        <div className="space-y-2">
+          <Label htmlFor="account">账号</Label>
+          <Input
+            id="account"
+            autoComplete="username"
+            maxLength={254}
+            required
+            placeholder="用户名、手机号或邮箱"
+            value={username}
+            onChange={(event) => setUsername(event.target.value)}
+          />
+        </div>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor="login-password">密码</Label>
+            <Link
+              to={`/reset-password${nextQuery}`}
+              className="text-sm font-medium text-primary hover:underline"
             >
-              <LogIn className="w-4 h-4 mr-2" />
-              {isPending ? '登录中...' : '登录'}
-            </Button>
-
-            <div className="relative">
-              <div className="absolute inset-0 flex items-center">
-                <Separator className="w-full" />
-              </div>
-              <div className="relative flex justify-center text-xs uppercase">
-                <span className="bg-white px-2 text-gray-500">
-                  还没有账号？
-                </span>
-              </div>
-            </div>
-
-            <Button
-              onClick={handleRegister}
-              variant="outline"
-              className="w-full"
-              size="lg"
-            >
-              <UserPlus className="w-4 h-4 mr-2" />
-              注册新账号
-            </Button>
-          </CardContent>
-        </Card>
-      </div>
-    </div>
+              忘记密码？
+            </Link>
+          </div>
+          <Input
+            id="login-password"
+            type="password"
+            autoComplete="current-password"
+            maxLength={256}
+            required
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+          />
+        </div>
+        {(error || loggedIn.isError) && (
+          <ErrorNotice>{error || loggedIn.error?.message}</ErrorNotice>
+        )}
+        <Button type="submit" className="w-full" disabled={loggedIn.isPending}>
+          {loggedIn.isPending ? '登录中…' : '登录'}
+        </Button>
+        <p className="text-center text-sm text-muted-foreground">
+          还没有账号？{' '}
+          <Link
+            className="font-medium text-primary hover:underline"
+            to={`/register${nextQuery}`}
+          >
+            注册账号
+          </Link>
+        </p>
+      </form>
+    </AuthFrame>
   );
-};
-
-export default LoginPage;
+}

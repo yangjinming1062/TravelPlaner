@@ -1,39 +1,59 @@
-// 用户相关 API
 import apiClient from './index';
-import {
+import type {
+  ChangePassword,
   LoginRequest,
-  RegisterRequest,
   LoginResponse,
-  UserProfileSchema,
-  UserPreferencesSchema,
-} from '../types/user';
+  RegisterRequest,
+  ResetPasswordRequest,
+  UpdateUserProfile,
+  UserInfo,
+  UserPreferences,
+  UserProfile,
+} from '@/types/user';
 
-// 登录
-export const login = (data: LoginRequest) => {
-  return apiClient.post<LoginResponse>('/user/login', data);
-};
+export async function login(request: LoginRequest) {
+  return (await apiClient.post<LoginResponse>('/user/login', request)).data;
+}
 
-// 注册
-export const register = (data: RegisterRequest) => {
-  return apiClient.post<LoginResponse>('/user/register', data);
-};
+export async function register(request: RegisterRequest) {
+  return (await apiClient.post<LoginResponse>('/user/register', request)).data;
+}
 
-// 获取用户信息
-export const getUserProfile = () => {
-  return apiClient.get<UserProfileSchema>('/user/profile');
-};
+export async function getUserInfo(signal: AbortSignal) {
+  return (await apiClient.get<UserInfo>('/user/info', { signal })).data;
+}
 
-// 更新用户信息
-export const updateUserProfile = (data: Partial<UserProfileSchema>) => {
-  return apiClient.put<UserProfileSchema>('/user/profile', data);
-};
+export async function getUserProfile(signal: AbortSignal) {
+  return (await apiClient.get<UserProfile>('/user/profile', { signal })).data;
+}
 
-// 获取用户偏好设置
-export const getUserPreferences = () => {
-  return apiClient.get<UserPreferencesSchema>('/user/preferences');
-};
+export async function updateUserProfile(request: UpdateUserProfile) {
+  return (await apiClient.put<UserInfo>('/user/profile', request)).data;
+}
 
-// 更新用户偏好设置
-export const updateUserPreferences = (data: Partial<UserPreferencesSchema>) => {
-  return apiClient.put<UserPreferencesSchema>('/user/preferences', data);
-};
+export async function changePassword(request: ChangePassword) {
+  await apiClient.post('/user/password', request);
+}
+
+export async function sendResetCode(username: string) {
+  return (
+    await apiClient.get<{ message: string }>('/user/captcha', {
+      params: { username },
+    })
+  ).data;
+}
+
+export async function resetPassword(request: ResetPasswordRequest) {
+  return (await apiClient.post<LoginResponse>('/user/reset-password', request))
+    .data;
+}
+
+export async function getUserPreferences(signal: AbortSignal) {
+  return (await apiClient.get<UserPreferences>('/user/preferences', { signal }))
+    .data;
+}
+
+export async function updateUserPreferences(request: Partial<UserPreferences>) {
+  return (await apiClient.put<UserPreferences>('/user/preferences', request))
+    .data;
+}

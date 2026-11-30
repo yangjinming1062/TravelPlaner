@@ -9,6 +9,9 @@ export default defineConfig(({ mode }) => ({
     host: '::',
     port: 8080,
   },
+  preview: {
+    proxy: { '/api/': 'http://127.0.0.1:8000' },
+  },
   plugins: [react(), mode === 'development' && componentTagger()].filter(
     Boolean,
   ),

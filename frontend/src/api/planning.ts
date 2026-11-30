@@ -1,108 +1,77 @@
-// 规划相关 API
 import apiClient from './index';
-import {
-  PlanningSingleTaskSchema,
-  PlanningRouteTaskSchema,
-  PlanningMultiTaskSchema,
-  PlanningSmartTaskSchema,
-  PlanningSingleResultSchema,
-  PlanningRouteResultSchema,
-  PlanningMultiResultSchema,
-  PlanningSmartResultSchema,
-  PlanningResultFavoriteRequest,
-  PlanningStatsResponse,
-  PlanTaskStatusResponse,
-  PlanningTaskUnifiedListRequest,
-  PlanningTaskUnifiedListResponse,
-} from '../types/planning';
+import type {
+  PlanningMode,
+  PlanningResults,
+  PlanningStats,
+  PlanningSubmission,
+  TaskList,
+  TaskListRequest,
+  TaskStatus,
+} from '@/types/planning';
 
-// 单一目的地规划
-export const createSinglePlan = (data: PlanningSingleTaskSchema) => {
-  return apiClient.post<number>('/planning/single-tasks', data);
-};
+export async function createPlan({ mode, request }: PlanningSubmission) {
+  return (await apiClient.post<number>(`/planning/${mode}-tasks`, request))
+    .data;
+}
 
-// 通用任务状态检查
-export const getPlanTaskStatus = (taskType: string, taskId: number) => {
-  return apiClient.get<PlanTaskStatusResponse>(
-    `/planning/tasks/${taskType}/${taskId}/status`,
-  );
-};
+export async function getTaskStatus(
+  mode: PlanningMode,
+  id: number,
+  signal: AbortSignal,
+) {
+  return (
+    await apiClient.get<TaskStatus>(`/planning/tasks/${mode}/${id}/status`, {
+      signal,
+    })
+  ).data;
+}
 
-export const getSinglePlanResult = (taskId: number) => {
-  return apiClient.get<PlanningSingleResultSchema>(
-    `/planning/single-tasks/${taskId}/result`,
-  );
-};
+export async function getPlanResult<Mode extends PlanningMode>(
+  mode: Mode,
+  id: number,
+  signal: AbortSignal,
+) {
+  return (
+    await apiClient.get<PlanningResults[Mode]>(
+      `/planning/${mode}-tasks/${id}/result`,
+      { signal },
+    )
+  ).data;
+}
 
-export const deleteSinglePlans = (taskIds: number[]) => {
-  return apiClient.delete('/planning/single-tasks', { params: { taskIds } });
-};
+export async function listPlans(request: TaskListRequest, signal: AbortSignal) {
+  return (
+    await apiClient.post<TaskList>('/planning/tasks/list', request, { signal })
+  ).data;
+}
 
-// 沿途游玩规划
-export const createRoutePlan = (data: PlanningRouteTaskSchema) => {
-  return apiClient.post<number>('/planning/route-tasks', data);
-};
+export async function updateFavorite({
+  mode,
+  id,
+  favorite,
+}: {
+  mode: PlanningMode;
+  id: number;
+  favorite: boolean;
+}) {
+  await apiClient.patch(`/planning/tasks/${mode}/${id}/favorite`, {
+    is_favorite: favorite,
+  });
+}
 
-export const getRoutePlanResult = (taskId: number) => {
-  return apiClient.get<PlanningRouteResultSchema>(
-    `/planning/route-tasks/${taskId}/result`,
-  );
-};
+export async function deletePlan({
+  mode,
+  id,
+}: {
+  mode: PlanningMode;
+  id: number;
+}) {
+  await apiClient.delete(`/planning/${mode}-tasks`, {
+    params: { taskIds: id },
+  });
+}
 
-export const deleteRoutePlans = (taskIds: number[]) => {
-  return apiClient.delete('/planning/route-tasks', { params: { taskIds } });
-};
-
-// 多节点规划
-export const createMultiPlan = (data: PlanningMultiTaskSchema) => {
-  return apiClient.post<number>('/planning/multi-tasks', data);
-};
-
-export const getMultiPlanResult = (taskId: number) => {
-  return apiClient.get<PlanningMultiResultSchema>(
-    `/planning/multi-tasks/${taskId}/result`,
-  );
-};
-
-export const deleteMultiPlans = (taskIds: number[]) => {
-  return apiClient.delete('/planning/multi-tasks', { params: { taskIds } });
-};
-
-// 智能推荐规划
-export const createSmartPlan = (data: PlanningSmartTaskSchema) => {
-  return apiClient.post<number>('/planning/smart-tasks', data);
-};
-
-export const getSmartPlanResult = (taskId: number) => {
-  return apiClient.get<PlanningSmartResultSchema>(
-    `/planning/smart-tasks/${taskId}/result`,
-  );
-};
-
-export const deleteSmartPlans = (taskIds: number[]) => {
-  return apiClient.delete('/planning/smart-tasks', { params: { taskIds } });
-};
-
-// 通用规划操作
-export const updatePlanFavorite = (
-  taskType: string,
-  taskId: number,
-  data: PlanningResultFavoriteRequest,
-) => {
-  return apiClient.patch(
-    `/planning/tasks/${taskType}/${taskId}/favorite`,
-    data,
-  );
-};
-
-export const getPlanningStats = () => {
-  return apiClient.get<PlanningStatsResponse>('/planning/stats');
-};
-
-// 统一规划查询
-export const getAllPlans = (params: PlanningTaskUnifiedListRequest) => {
-  return apiClient.post<PlanningTaskUnifiedListResponse>(
-    '/planning/tasks/list',
-    params,
-  );
-};
+export async function getPlanningStats(signal: AbortSignal) {
+  return (await apiClient.get<PlanningStats>('/planning/stats', { signal }))
+    .data;
+}
